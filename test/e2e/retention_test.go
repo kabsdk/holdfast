@@ -141,12 +141,17 @@ func TestRetentionMatchesRestic(t *testing.T) {
 	}
 	// With versioning suspended, what a prune deletes could not be brought back: the run's storage test fails, and
 	// nothing is forgotten (decision 061).
+	all, err := r.Snapshots(ctx, "job=data")
+	must(t, err)
 	mc(t, "version", "suspend", "hf/"+e.bucket)
-	if r := e.run("retention", "run", fqdn); r.Status != "failed" || len(r.Forgotten) != 0 || r.Pruned || !strings.Contains(r.Error, "B008") {
-		t.Fatalf("a run while versioning is suspended: %+v", r)
+	out, err := e.cliErr("retention", "run", fqdn, "--wait") // a failed run exits 1, after its JSON
+	var blocked runResult
+	if jerr := json.NewDecoder(bytes.NewReader(out)).Decode(&blocked); err == nil || jerr != nil || blocked.Status != "failed" ||
+		len(blocked.Forgotten) != 0 || blocked.Pruned || !strings.Contains(blocked.Error, "B008") {
+		t.Fatalf("a run while versioning is suspended: %v\n%s", err, out)
 	}
-	if got, err := r.Snapshots(ctx, "job=data"); err != nil || len(got) != len(made)+1 {
-		t.Fatalf("snapshots after the blocked run: %d, want all %d (%v)", len(got), len(made)+1, err)
+	if got, err := r.Snapshots(ctx, "job=data"); err != nil || len(got) != len(all) {
+		t.Fatalf("snapshots after the blocked run: %d, want all %d (%v)", len(got), len(all), err)
 	}
 	mc(t, "version", "enable", "hf/"+e.bucket)
 
