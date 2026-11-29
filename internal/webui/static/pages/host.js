@@ -33,20 +33,24 @@ function RotatePanel({ host, done }) {
   const [msg, setMsg] = useState('');
   const act = useAction();
   const r = act.done;
+  const cap = (t) => t.charAt(0).toUpperCase() + t.slice(1);
   return html`<div class="panel">
     <h3>Rotate the repository password</h3>
-    <p class="muted">For an agent you think is compromised. Holdfast adds a new restic password to the repository, removes the old one, unpins the agent's certificate and issues a new enrollment code. The agent backs up again only once it is clean and enrolled again.</p>
+    <p class="muted">For an agent you think is compromised. Holdfast revokes the agent's certificate at once, then adds a new restic password to the repository, removes the old one and issues a new enrollment code. The agent backs up again only once it is clean and enrolled again.</p>
     <label class="field"><span>Why (audit log)</span><input value=${msg} onInput=${(e) => setMsg(e.target.value)} /></label>
     <div class="row">
       <button class="danger" disabled=${act.busy || !!r} onClick=${() => act.run(() => api.rotate(host.fqdn, { message: msg }))}>Rotate now</button>
       <button onClick=${done}>Close</button>
     </div>
     <${ErrorBox} error=${act.error} />
-    ${r && html`<div class="banner ok">New password: key <code>${r.new_key}</code>, credentials version ${r.credentials_version}; removed key ${r.removed_keys.join(', ') || '—'}. ${r.escrowed ? 'The escrow file holds the new password.' : ''}</div>
+    ${r && !r.pending && html`<div class="banner ok">New password: key <code>${r.new_key}</code>, credentials version ${r.credentials_version}; removed key ${r.removed_keys.join(', ') || '—'}. ${r.escrowed ? 'The escrow file holds the new password.' : ''}</div>
       ${r.warning && html`<div class="banner warning">${r.warning}</div>`}
       <p>Once the agent's machine is clean or rebuilt, enroll it with code <strong class="mono">${r.enrollment.code}</strong>, valid until ${fmtTime(r.enrollment.expires_at)}. As root there:</p>
       <${EnrollLines} e=${r.enrollment} />
       <p class="muted">Enrolling makes the agent a new key of its own; the old certificate no longer works.</p>`}
+    ${r && r.pending && html`<div class="banner warning">Certificate revoked: the agent gets nothing more. ${cap(r.warning)}.</div>
+      ${r.error && html`<details><summary class="muted">What restic said</summary><pre>${r.error}</pre></details>`}
+      <p class="muted">Once the new password is set, New enrollment code in the ⋯ menu gives the host its code.</p>`}
   </div>`;
 }
 

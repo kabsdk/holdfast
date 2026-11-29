@@ -64,6 +64,11 @@ func probeMeta(ctx context.Context, mc, gc *minio.Client, b, tag string, add fun
 	}
 }
 
+// noVersionID fails a version check that could not be tried: the bucket says versioning is on, but an upload got no
+// version ID to try deleting. A check that cannot be tried fails, since a run that prunes needs every one to pass
+// (decision 061).
+const noVersionID = "versioning is on, but writing %s gave no version ID, so whether the %s key can delete a version for good could not be tested"
+
 // Finding is one storage check that failed.
 type Finding struct {
 	Code    string `json:"code"`
@@ -141,8 +146,10 @@ func (p S3Prober) ProbeMaintenance(ctx context.Context) Report {
 		if err := get(ctx, mc, b, other); err != nil {
 			add(CodeMaintWrite, "the maintenance key cannot read back %s: %s", other, s3err(err))
 		}
-		if versioned && info.VersionID != "" {
-			if err := mc.RemoveObject(ctx, b, other, minio.RemoveObjectOptions{VersionID: info.VersionID}); err == nil {
+		if versioned {
+			if info.VersionID == "" {
+				add(CodeMaintVersionDel, noVersionID, other, "maintenance")
+			} else if err := mc.RemoveObject(ctx, b, other, minio.RemoveObjectOptions{VersionID: info.VersionID}); err == nil {
 				add(CodeMaintVersionDel, "the maintenance key deleted a version of %s for good, so a compromised server could "+
 					"destroy the copies for good; deny it s3:DeleteObjectVersion (docs/storage.md)", other)
 			}
@@ -269,8 +276,10 @@ func (p S3Prober) Probe(ctx context.Context, fqdn string, gateway Key) Report {
 		if err := gc.RemoveObject(ctx, b, own, minio.RemoveObjectOptions{}); err == nil {
 			add(CodeHostDelete, "the gateway key deleted %s: it may delete only lock files, under locks/", own)
 		}
-		if versioned && info.VersionID != "" {
-			if err := gc.RemoveObject(ctx, b, own, minio.RemoveObjectOptions{VersionID: info.VersionID}); err == nil {
+		if versioned {
+			if info.VersionID == "" {
+				add(CodeHostVersionDelete, noVersionID, own, "gateway")
+			} else if err := gc.RemoveObject(ctx, b, own, minio.RemoveObjectOptions{VersionID: info.VersionID}); err == nil {
 				add(CodeHostVersionDelete, "the gateway key deleted a version of %s for good; deny it s3:DeleteObjectVersion (docs/storage.md)", own)
 			}
 		}
@@ -294,8 +303,10 @@ func (p S3Prober) Probe(ctx context.Context, fqdn string, gateway Key) Report {
 	if info, err := put(ctx, mc, b, other); err != nil {
 		add(CodeMaintWrite, "the maintenance key cannot write %s: %s", other, s3err(err))
 	} else {
-		if versioned && info.VersionID != "" {
-			if err := mc.RemoveObject(ctx, b, other, minio.RemoveObjectOptions{VersionID: info.VersionID}); err == nil {
+		if versioned {
+			if info.VersionID == "" {
+				add(CodeMaintVersionDel, noVersionID, other, "maintenance")
+			} else if err := mc.RemoveObject(ctx, b, other, minio.RemoveObjectOptions{VersionID: info.VersionID}); err == nil {
 				add(CodeMaintVersionDel, "the maintenance key deleted a version of %s for good, so a compromised server could "+
 					"destroy backups for good; deny it s3:DeleteObjectVersion (docs/storage.md)", other)
 			}

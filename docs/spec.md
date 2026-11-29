@@ -483,8 +483,10 @@ For a repository damaged or emptied behind Holdfast's back (decision 032), or af
   not there then. **No version is deleted**, so a rollback can itself be rolled back, to a time just before it.
   That makes it the third exception to the 7-day protection, beside Prune now and Delete now.
 - `locks/` is left alone; `keys/` and `config` are rolled back with the rest.
-- It is refused for a time before the host's last password rotation, or older than the lifecycle rule's days
-  (B011), and when the maintenance key may not read old versions (`s3:GetObjectVersion`).
+- It is refused for a time older than the lifecycle rule's days (B011), and when the maintenance key may not read old
+  versions (`s3:GetObjectVersion`). Back past the host's last password rotation, `keys/` stays as it is (decision 061):
+  then only the old password's key was there, which the server no longer has and a compromised host knows. A rotation
+  adds a password to the same master key, so the data of then opens with today's.
 - While it runs, the gateway refuses the agent's writes to its repository, online or not: 503, and restic retries,
   or the backup fails and is retried later. An online agent is paused and idle too, so it logs no failed backup; an
   offline one, or one too old to pause, is not waited for. Then `restic check` runs, the snapshot list is read again,
@@ -740,10 +742,10 @@ errors that cannot be accepted. A host whose storage fails one cannot be added o
 | B003 | The maintenance key cannot read what the gateway key wrote. |
 | B004 | The maintenance key cannot write, list or delete under `repos/`. |
 | B005 | The gateway key can delete outside `locks/`. |
-| B006 | The gateway key can delete a version for good. |
+| B006 | The gateway key can delete a version for good, or it could not be tried: versioning is on, but an upload got no version ID (decision 061). |
 | B007 | The gateway key can use the bucket outside `repos/`, such as the escrow files and the nightly exports. |
 | B008 | Bucket versioning is not enabled. |
-| B009 | The maintenance key can delete an object version for good. |
+| B009 | The maintenance key can delete an object version for good, or it could not be tried, as for B006. |
 | B010 | The maintenance key can change the bucket's settings: versioning, the lifecycle rule or the bucket policy. |
 | B011 | No enabled lifecycle rule expires noncurrent versions under `repos/`. |
 | B012 | The maintenance key cannot write, read back and delete under `escrow/`. Tested only when `escrow.age_recipient` is set (decisions 036, 047: `restore-export` reads the escrow files of hosts added after the export). |

@@ -260,6 +260,7 @@ func TestRollback(t *testing.T) {
 	}
 
 	// The rollback rolled back: the two are set aside again, by Holdfast this time, so no alert.
+	restored := time.Now()
 	time.Sleep(time.Second)
 	r2 := e.rollback(fqdn, before)
 	if r2.Status != "success" || !slices.Equal(r2.SnapshotsSetAside, want) || r2.CheckPassed == nil || !*r2.CheckPassed {
@@ -277,4 +278,30 @@ func TestRollback(t *testing.T) {
 	n := countStatus(e.events(fqdn), "data", "success")
 	e.cli("job", "run", fqdn, "data")
 	waitStatus(t, e, fqdn, "data", "success", n+1)
+
+	// After a compromise, the host is cut off first and rolled back after (decision 061): back past the rotation,
+	// keys/ stays as it is, so the new password opens the repository and its data of then, and the old one does not
+	// come back.
+	ctx := context.Background()
+	f := e.escrowFile(fqdn)
+	old := e.resticFor(escrowHost{Repository: f.Repository, RepoPassword: f.RepoPassword})
+	var rot struct {
+		Pending bool `json:"pending"`
+	}
+	must(t, json.Unmarshal(e.cli("agent", "rotate", fqdn, "-m", "e2e: suspected compromise"), &rot))
+	if rot.Pending {
+		t.Fatalf("rotate: %+v", rot)
+	}
+	time.Sleep(2 * time.Second)
+	r3 := e.rollback(fqdn, restored)
+	if r3.Status != "success" || r3.CheckPassed == nil || !*r3.CheckPassed || !slices.Equal(r3.SnapshotsBack, want) {
+		t.Fatalf("a rollback past the rotation: %+v", r3)
+	}
+	if _, err := old.Snapshots(ctx); err == nil {
+		t.Fatal("the old password opens the repository again after a rollback past the rotation")
+	}
+	f2 := e.escrowFile(fqdn)
+	if got, err := e.resticFor(escrowHost{Repository: f2.Repository, RepoPassword: f2.RepoPassword}).Snapshots(ctx); err != nil || len(got) < 3 {
+		t.Fatalf("the new password after the rollback: %d snapshots, %v", len(got), err)
+	}
 }

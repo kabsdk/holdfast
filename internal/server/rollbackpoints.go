@@ -184,8 +184,8 @@ func newPoint(at time.Time, by, actor string) RollbackPoint {
 		Snapshots: []string{}, Jobs: []string{}}
 }
 
-// rollbackBounds is how far back a host's repository can be rolled back: the lifecycle rule's days, and not before
-// its last password rotation.
+// rollbackBounds is how far back a host's repository can be rolled back: the lifecycle rule's days. Back past its
+// last password rotation, keys/ stays as it is (decision 061).
 type rollbackBounds struct {
 	days         int
 	oldest       time.Time
@@ -207,9 +207,6 @@ func (s *Server) rollbackWindow(ctx context.Context, fqdn string) (store.Host, r
 	if last, err := s.st.Q().ListAuditFiltered(ctx, store.AuditFilter{FQDN: fqdn, Action: "host.rotated", Limit: 1}); err == nil && len(last) > 0 {
 		at := last[0].At
 		b.lastRotation = &at
-		if at.After(b.oldest) {
-			b.oldest = at.UTC()
-		}
 	}
 	return h, b, nil
 }

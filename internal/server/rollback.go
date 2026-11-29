@@ -32,13 +32,15 @@ type RollbackPreview struct {
 	FQDN    string    `json:"fqdn"`
 	To      time.Time `json:"to"`
 	Refused string    `json:"refused,omitempty"` // why it cannot be done; nothing else then counts
-	// Oldest is the earliest time that can be chosen: the lifecycle rule keeps old versions this long. A rotation
-	// after it moves it later.
-	Oldest       time.Time      `json:"oldest"`
-	LastRotation *time.Time     `json:"last_rotation,omitempty"`
-	BringBack    map[string]int `json:"bring_back"` // by kind: data, index, snapshots, keys, config
-	SetAside     map[string]int `json:"set_aside"`
-	Unchanged    int            `json:"unchanged"`
+	// Oldest is the earliest time that can be chosen: the lifecycle rule keeps old versions this long.
+	Oldest       time.Time  `json:"oldest"`
+	LastRotation *time.Time `json:"last_rotation,omitempty"`
+	// KeysKept: the password was rotated after To, so keys/ stays as it is (decision 061). The server's password
+	// keeps opening the repository, and the old one does not come back.
+	KeysKept  bool           `json:"keys_kept,omitempty"`
+	BringBack map[string]int `json:"bring_back"` // by kind: data, index, snapshots, keys, config
+	SetAside  map[string]int `json:"set_aside"`
+	Unchanged int            `json:"unchanged"`
 	// The snapshots that come back, and those that are set aside. ForgottenBefore are the ones that come back
 	// although Holdfast had forgotten them: the daily run may forget them again (spec §3.4).
 	SnapshotsBack     []string `json:"snapshots_back"`
@@ -68,10 +70,6 @@ func (s *Server) RollbackPreviewFor(ctx context.Context, fqdn string, to time.Ti
 		p.Refused = "the time is not in the past"
 	case days == 0:
 		p.Refused = "the bucket's lifecycle rule is not known (B011), so it is not known which old versions are still there"
-	case p.LastRotation != nil && to.Before(*p.LastRotation):
-		p.Refused = fmt.Sprintf("the repository password was rotated at %s, after that time, and the server no longer has the password from before; "+
-			"roll back by hand with that time's escrow file and plain restic (docs/runbooks/bare-metal.md), or choose a later time",
-			p.LastRotation.UTC().Format(time.RFC3339))
 	case to.Before(p.Oldest):
 		p.Refused = fmt.Sprintf("the bucket's lifecycle rule keeps old versions for %d days, so the earliest time is %s", days, p.Oldest.Format(time.RFC3339))
 	}
@@ -83,6 +81,15 @@ func (s *Server) RollbackPreviewFor(ctx context.Context, fqdn string, to time.Ti
 		return RollbackPreview{}, err
 	}
 	p.plan = storage.PlanRollback(storage.Prefix(fqdn)+"/", versions, to)
+	// Back past a rotation, keys/ stays as it is: then, only the old password's key was there, which the server no
+	// longer has, and which a compromised host knows. A rotation adds a password to the same master key, so the data
+	// of then opens with today's (decision 061).
+	if p.LastRotation != nil && to.Before(*p.LastRotation) {
+		isKey := func(st storage.RollbackStep) bool { return st.Kind == "keys" }
+		p.plan.BringBack = slices.DeleteFunc(p.plan.BringBack, isKey)
+		p.plan.SetAside = slices.DeleteFunc(p.plan.SetAside, isKey)
+		p.KeysKept = true
+	}
 	for _, st := range p.plan.BringBack {
 		p.BringBack[st.Kind]++
 	}

@@ -206,6 +206,7 @@ func rollbackCmd() *cobra.Command {
 					SnapshotsSetAside []string       `json:"snapshots_set_aside"`
 					ForgottenBefore   []string       `json:"forgotten_before"`
 					Deletions         []time.Time    `json:"snapshot_deletions"`
+					KeysKept          bool           `json:"keys_kept"`
 				}
 				raw, err := call("GET", "/api/v1/agents/"+url.PathEscape(a[0])+"/rollback?to="+url.QueryEscape(t.Format(time.RFC3339)), nil, &p)
 				if err != nil {
@@ -233,6 +234,9 @@ func rollbackCmd() *cobra.Command {
 					return strings.Join(parts, ", ")
 				}
 				fmt.Printf("brought back: %s\nset aside:    %s\nunchanged:    %d objects\n", kinds(p.BringBack), kinds(p.SetAside), p.Unchanged)
+				if p.KeysKept {
+					fmt.Println("keys stay as they are: the password was rotated after that time, and today's opens the data of then")
+				}
 				fmt.Printf("snapshots that come back (%d): %s\n", len(p.SnapshotsBack), strings.Join(short(p.SnapshotsBack), " "))
 				fmt.Printf("snapshots set aside (%d): %s\n", len(p.SnapshotsSetAside), strings.Join(short(p.SnapshotsSetAside), " "))
 				if len(p.ForgottenBefore) > 0 {

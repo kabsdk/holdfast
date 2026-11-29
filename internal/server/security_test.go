@@ -12,6 +12,7 @@ import (
 
 	"github.com/kabsdk/holdfast/internal/config"
 	"github.com/kabsdk/holdfast/internal/proto"
+	"github.com/kabsdk/holdfast/internal/server/storage"
 	"github.com/kabsdk/holdfast/internal/server/store"
 )
 
@@ -443,4 +444,48 @@ func waitFor(t *testing.T, what string, ok func() bool) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatalf("waited 10s for %s", what)
+}
+
+// After a compromise, the host is cut off first and rolled back after: a rollback to a time before the rotation brings
+// back what a forged snapshot made the daily run forget, and leaves keys/ as it is, so the old password's key does not
+// come back and today's password still opens the repository.
+func TestRollbackPastARotation(t *testing.T) {
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	b := &storage.MemBucket{}
+	s := newTestServerWith(t, func(d *Deps) { d.Bucket, d.Now = b, func() time.Time { return now } })
+	ctx := context.Background()
+	const fqdn = "web01.example.com"
+	if _, err := s.AddHost(ctx, root, AddHostInput{FQDN: fqdn, JobID: "data", Job: job("/srv")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.st.Q().RecordStorageCheck(ctx, fqdn, storage.Report{CheckedAt: now, Findings: []storage.Finding{}, NoncurrentDays: 30}); err != nil {
+		t.Fatal(err)
+	}
+	day := func(d int) time.Time { return now.AddDate(0, 0, -d) }
+	p := storage.Prefix(fqdn) + "/"
+	b.Objects = map[string][]storage.ObjectVersion{
+		p + "config":             {{Key: p + "config", VersionID: "c1", LastModified: day(10)}},
+		p + "keys/old":           {{Key: p + "keys/old", VersionID: "o1", LastModified: day(10)}, {Key: p + "keys/old", VersionID: "o2", LastModified: day(1), IsDeleteMarker: true}},
+		p + "keys/new":           {{Key: p + "keys/new", VersionID: "n1", LastModified: day(1)}},
+		p + "snapshots/" + snapA: {{Key: p + "snapshots/" + snapA, VersionID: "a1", LastModified: day(9)}, {Key: p + "snapshots/" + snapA, VersionID: "a2", LastModified: day(5), IsDeleteMarker: true}},
+	}
+	if _, err := s.st.Pool().Exec(ctx, `INSERT INTO audit_log (at, actor, source, action, fqdn) VALUES ($1, 'local:root', 'cli', 'host.rotated', $2)`, day(1), fqdn); err != nil {
+		t.Fatal(err)
+	}
+
+	pre, err := s.RollbackPreviewFor(ctx, fqdn, day(6))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pre.Refused != "" || !pre.KeysKept || !slices.Equal(pre.SnapshotsBack, []string{snapA}) || pre.BringBack["keys"] != 0 || pre.SetAside["keys"] != 0 {
+		t.Fatalf("a rollback past the rotation: %+v", pre)
+	}
+	if pts, err := s.RollbackPointsFor(ctx, fqdn); err != nil || !pts.Oldest.Equal(day(30)) {
+		t.Fatalf("the rotation no longer bounds how far back: %+v %v", pts, err)
+	}
+	// After the rotation, keys/ is rolled back as everything else.
+	after, err := s.RollbackPreviewFor(ctx, fqdn, now.Add(-time.Hour))
+	if err != nil || after.Refused != "" || after.KeysKept {
+		t.Fatalf("a rollback after the rotation: %+v %v", after, err)
+	}
 }

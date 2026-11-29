@@ -247,11 +247,11 @@ func TestRollback(t *testing.T) {
 		t.Fatalf("what was done: copies %v, markers %v", b.Copies, b.Markers)
 	}
 
-	// After a rotation, a time before it is refused: the server no longer has that password.
+	// After a rotation, a time before it is allowed, and keys/ stays as it is (decision 061; TestRollbackPastARotation).
 	if err := q.Audit(ctx, store.AuditEntry{Actor: "root", Source: "cli", Action: "host.rotated", FQDN: fqdn}); err != nil {
 		t.Fatal(err)
 	}
-	if pv, err := s.RollbackPreviewFor(ctx, fqdn, now.Add(-24*time.Hour)); err != nil || !strings.Contains(pv.Refused, "rotated") {
-		t.Fatalf("before a rotation: %q %v", pv.Refused, err)
+	if pv, err := s.RollbackPreviewFor(ctx, fqdn, now.Add(-24*time.Hour)); err != nil || pv.Refused != "" || !pv.KeysKept {
+		t.Fatalf("before a rotation: %+v %v", pv, err)
 	}
 }

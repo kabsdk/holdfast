@@ -19,13 +19,7 @@ them, and a rollback brings it back.
 
 ## 1. Cut the host off
 
-1. **First, see what the daily runs forgot.** `holdfast prunes web01.example.com` lists each run since the
-   compromise and the snapshots it forgot. If one forgot snapshots you want back, roll the repository back to a time
-   before it now (spec §3.5b, `holdfast agent rollbacks web01.example.com`), and rotate right after: a rollback to a
-   time before a rotation is refused, because it would bring back the old password's key. While a rollback runs, the
-   gateway refuses the host's writes.
-
-2. **Rotate the repository password and unpin the agent's certificate:**
+1. **Rotate the repository password and unpin the agent's certificate, at once:**
 
    ```
    holdfast agent rotate web01.example.com -m "INC-1234: suspected compromise"
@@ -40,7 +34,7 @@ them, and a rollback brings it back.
    and the host shows `rotation`: it is cut off all the same, and the server sets the password by itself. There is no
    enrollment code until it has. If the old key could not be removed, the server removes it by itself too.
 
-3. **Look for restic passwords added outside Holdfast.** If `holdfast agent show` lists any (the
+2. **Look for restic passwords added outside Holdfast.** If `holdfast agent show` lists any (the
    `foreign_keys` alert), an attacker may have added one before the rotation, and it is still there. Remove each
    one you did not add, with plain restic, the maintenance key and the new password from the escrow file, then
    acknowledge:
@@ -50,7 +44,7 @@ them, and a rollback brings it back.
    holdfast agent acknowledge web01.example.com
    ```
 
-4. **Change the PostgreSQL passwords it had.** An agent with PostgreSQL connections (`holdfast agent connection list
+3. **Change the PostgreSQL passwords it had.** An agent with PostgreSQL connections (`holdfast agent connection list
    web01.example.com`) holds their passwords, and the backup user reads every database. On each database server,
    give the backup user, and the restore user if there is one, a new password, then set it in Holdfast, which sends it
    to the agent only once it enrolls again:
@@ -76,18 +70,22 @@ The attacker may have added snapshots, and may have changed files before the las
   around the time of the compromise.
 - The snapshot just before the first suspicious change is the last good one. Note its ID.
 
-## 3. Clear out forged snapshots
+## 3. Undo what the attacker did to retention
 
 Forged snapshots can carry any time, and those the agent reported look like the others. A time that fits no
-schedule of the job is a clue, not proof: judge by what changed (`snapshot changes`). A rollback in step 1 to a time
-before the first forged snapshot leaves none of them behind.
+schedule of the job is a clue, not proof: judge by what changed (`snapshot changes`).
 
 1. **Let a running forget or prune finish.** A revocation does not stop one that has started; `holdfast prunes
    web01.example.com` shows it while it runs.
-2. **Delete the forged snapshots that remain**, now: `holdfast snapshot delete web01.example.com <id>... --now
+2. **Bring back what the daily runs forgot.** `holdfast prunes web01.example.com` lists each run since the compromise
+   and what it forgot. If one forgot snapshots you want back, roll the repository back to a time before it (spec
+   §3.5b): `holdfast agent rollbacks web01.example.com` lists the moments, the run among them. Back past the rotation,
+   `keys/` stays as it is, so the new password keeps opening the repository and the old one does not come back
+   (decision 061). A rollback to a time before the first forged snapshot leaves none of them behind.
+3. **Delete the forged snapshots that remain**, now: `holdfast snapshot delete web01.example.com <id>... --now
    --confirm web01 --reason "INC-1234: forged"`. A deletion that waits 7 days would still be waiting when the daily
    run starts again, once the host has enrolled.
-3. **Check what the daily run would forget next**: `holdfast pending web01.example.com`. Nothing you want to keep
+4. **Check what the daily run would forget next**: `holdfast pending web01.example.com`. Nothing you want to keep
    should be on it.
 
 ## 4. Rebuild or clean the host, and enroll it again

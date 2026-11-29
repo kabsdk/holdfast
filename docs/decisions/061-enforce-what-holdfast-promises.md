@@ -1,7 +1,8 @@
 # 061: Holdfast enforces what it already promises: storage and check before a forget, audit before a run, a rotation that cuts off first
 
 Status: accepted, 2026-11-29. Amends [decision 015](015-seven-day-retention-protection.md) (Prune now says why),
-[decision 030](030-simplify-after-the-architecture-review.md) (the check before a prune) and spec §3.5a (rotation).
+[decision 030](030-simplify-after-the-architecture-review.md) (the check before a prune),
+[decision 038](038-rolling-a-repository-back.md) (a rollback past a rotation) and spec §3.5a (rotation).
 Built in 0.1-dev.
 
 ## Decision
@@ -10,7 +11,8 @@ Built in 0.1-dev.
   retention now and Prune now test the host's storage contract (docs/storage.md) at their start, as the daily storage
   test does, and record it. On any failed check nothing is forgotten or pruned: the run fails, says which checks,
   is audited (`repository.prune_blocked`) and raises `HoldfastRetentionFailing`. A test that cannot finish fails its
-  checks, so it stops the run too. There is no override: a storage check is an error that cannot be accepted, as at
+  checks, so it stops the run too, and so does a check that cannot be tried: when the bucket says versioning is on but
+  an upload gets no version ID to try deleting, B006 and B009 fail. There is no override: a storage check is an error that cannot be accepted, as at
   enrollment. Delete now prunes nothing, and is not held.
 - **The structural check comes before the forget.** It used to come between the forget and the prune. A failed check
   now forgets nothing. The number of checks is the same: a forget always led to a prune. Delete now runs none.
@@ -28,6 +30,11 @@ Built in 0.1-dev.
   stored, and `enroll-code` and enrollment refuse meanwhile, so the host never gets the old password again. Then
   `holdfast agent enroll-code` gives its code. An old key that a rotation could not remove is removed by the server by
   itself too; it used to need a second rotation.
+- **A rollback can go back past a rotation, and leaves `keys/` as it is then.** It used to be refused, because only the
+  old password's key was there then, which the server no longer has. A rotation adds a password to the same master
+  key, so the data of then opens with today's password, and the old one, which a compromised host knows, does not come
+  back. So a compromised host is cut off first, and what forged snapshots made the daily run forget is rolled back
+  after. Should `keys/` be gone too, a rollback to a time after the rotation brings it back first.
 - **What a revocation stops**: every new request, on connections already open too, since each request looks its
   certificate up. An upload already under way finishes, and so does a forget or prune that has started.
 - **The compromised-host runbook says what an attacker can do to retention.** With the host's password and
@@ -35,8 +42,9 @@ Built in 0.1-dev.
   so the daily run forgets and prunes those. It needs no report to the server for that. It cannot delete anything
   itself. Tested with restic 0.19.1 and the default retention, on 40 daily snapshots: one forged snapshot per day,
   dated later that day, left 2 of the 19 real ones kept. One snapshot dated in the future changes nothing: restic
-  ignores it in `--keep-within-*`. The runbook's steps: rotate, see whether a prune still runs, inspect, roll back if
-  real snapshots were already forgotten, Delete now the forged ones that remain, check, then enroll.
+  ignores it in `--keep-within-*`. The runbook's steps: rotate at once, let a prune that runs finish, roll back to before
+  a run that forgot real snapshots, Delete now the forged ones that remain, check what the daily run would forget,
+  then enroll.
 
 ## Not done
 
@@ -69,6 +77,7 @@ Each of these is a promise Holdfast already made, kept only part of the way.
   reason was kept only in that entry.
 - **A rotation cuts a compromised host off** (spec §3.5a). It refused to start while a forget or prune ran, up to 6
   hours, and did its repository work, waiting up to 10 minutes for a lock, before it revoked anything. When the
-  repository could not be reached, it never revoked at all.
+  repository could not be reached, it never revoked at all. And since a rollback could not go back past it, undoing
+  what the host did to retention meant leaving it connected while someone looked.
 - **A state Holdfast caused clears by itself** (decision 059). A rotation that waits for the repository, and an old
   key a backup's lock kept in place, are finished by the server, not by a person running the rotation again.
