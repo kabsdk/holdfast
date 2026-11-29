@@ -1944,6 +1944,7 @@ systemctl restart holdfast-server</code></pre></div>
       <li>Passwords are never passed on a command line, and restic never inherits <code>RESTIC_*</code> or <code>AWS_*</code> variables from its parent.</li>
       <li>There is no raw restic console and no free-form restic argument. <code>restic unlock</code> only ever removes stale locks.</li>
       <li>Holdfast runs no command of yours on a host: the agent runs restic, and for a PostgreSQL job PostgreSQL's own programs with arguments Holdfast builds, with no hook before or after them.</li>
+      <li>An agent checks every name the server sends, with the server's own rules, before it uses one in a file name, and refuses the config, credentials or command that holds another. No name leads a file the agent writes or removes out of its own directories. A refused config shows as <code>drift</code>.</li>
       <li>A restore into a database never names another database, never replaces one without an admin, the database's name typed and the agent's own permission, and never replaces one from an off-site copy.</li>
     </ul>
   </div>

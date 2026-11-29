@@ -226,7 +226,10 @@ func isDump(sn restic.Snapshot) bool {
 // for this restore (decision 041): another host's, or this host's own copy off-site. It runs without locks: it may
 // not write them. cleanup removes the files.
 func (a *Agent) sourceRunner(commandID string, src proto.RestoreSource) (restic.Runner, func(), error) {
-	dir := a.path("source-" + commandID)
+	dir, err := fileIn(a.cfg.StateDir, "source-"+commandID)
+	if err != nil {
+		return restic.Runner{}, nil, err
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return restic.Runner{}, nil, err
 	}

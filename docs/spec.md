@@ -85,6 +85,12 @@ unprivileged user (decision 055)
   runs PostgreSQL's own programs from `postgresql.bin_dir` in its `agent.yaml` (pg_dump, pg_dumpall, pg_restore and
   psql), with arguments Holdfast builds, in a clean environment, the password in a file only the agent reads
   (decision 055).
+- Checks every name the server sends before it uses one in a file name, with the server's own rules: a command's ID
+  (a UUID, as the server makes it), a job's ID, a PostgreSQL connection's name and a job's database. A config or
+  credentials holding another name are refused whole, and the agent keeps what it has; a refused config shows as
+  drift. Such a command is acknowledged, so the server stops sending it, and fails in the host's history. A server
+  that is broken or taken over then cannot use a name to lead a file the agent writes or removes, as root, out of its
+  own directories.
 - Spools events to disk until the server has acknowledged them.
 - Connects to the server by HTTPS long-poll. The agent always dials out.
 - Is known to the server by its own key and a self-signed certificate, which it makes at enrollment and the server

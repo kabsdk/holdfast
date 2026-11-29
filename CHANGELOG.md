@@ -50,6 +50,12 @@ replaces it under the same name and tag, `v0.1-dev`, and installs as an upgrade 
   always with a reason, in primary, off-site or both; Prune now; rolling a repository back from S3 versions, picking
   what was deleted or overwritten to bring back, while the gateway holds the agent's writes; restoring onto another
   host.
+- **The agent checks the names the server sends** before it uses one in a file name: a command's ID must be a UUID,
+  as the server makes them, and a job's ID, a PostgreSQL connection's name and a job's database must be ones the
+  server can save. Before, a server that was broken or taken over could make the agent, as root, write files outside
+  its own directories: a connection's password under a path and name the server chose, a command's file, or a
+  restore's source directory, which the agent then removed. A config or credentials holding such a name are refused
+  whole, and the agent keeps what it has; such a command is acknowledged and fails in the host's history.
 - **Holdfast enforces what it already promised** (decision 061). A run that prunes (the daily run, Run retention now,
   Prune now) first tests the storage as at enrollment and runs `restic check`; if the bucket no longer keeps old
   versions, a test cannot finish or cannot be tried (an upload with no version ID fails B006 and B009), or the check
