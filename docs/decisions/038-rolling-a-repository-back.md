@@ -2,7 +2,8 @@
 
 Status: accepted, 2026-11-22. **Amended by [decision 058](058-rollback-picks-a-deletion.md) (2026-11-26):** the
 rollback lists what was deleted or overwritten, to bring one back, and the gateway holds the agent's writes while it
-runs, so there is no `agent_down`.
+runs, so there is no `agent_down`. **Amended by [decision 061](061-enforce-what-holdfast-promises.md) (2026-11-29):** a
+rollback past a password rotation is no longer refused; `keys/` stays as it is then.
 
 ## Decision
 
@@ -12,8 +13,8 @@ runs, so there is no `agent_down`.
   that was not there then gets a delete marker. **No version is ever deleted**, so a rollback can itself be rolled
   back, until the bucket's lifecycle rule expires the old versions.
 - `locks/` is left alone; everything else is rolled back, `keys/` and `config` included.
-- It is refused for a time before the host's last password rotation (the server no longer has that password),
-  and for a time older than the lifecycle rule's days.
+- It is refused for a time older than the lifecycle rule's days. (It was refused for a time before the host's last
+  password rotation, since the server no longer has that password; decision 061 leaves `keys/` as it is then instead.)
 - The host's agent is paused and idle while it runs; `restic check` runs afterwards, and the snapshot list is read
   again.
 - **It is a third exception to the 7-day protection,** beside Prune now and Delete now, and CLAUDE.md says so.

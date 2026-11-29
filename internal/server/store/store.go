@@ -352,6 +352,7 @@ type Host struct {
 	SizeError       string        `json:"size_error,omitempty"`
 	SizeTriedAt     *time.Time    `json:"-"`
 	RepoKeyRetiring string        `json:"repo_key_retiring,omitempty"`
+	Rotation        *Rotation     `json:"rotation,omitempty"` // revoked, the new password still to come (decision 061)
 	Decommission    *Decommission `json:"decommission,omitempty"`
 	// In a vault (M7): its last copy from the source, and why the last attempt failed, if it did.
 	CopiedAt  *time.Time `json:"copied_at,omitempty"`
@@ -396,7 +397,8 @@ const hostCols = `fqdn, state, added_revision, added_at, connected_at, first_bac
 	(SELECT c.version FROM host_credentials c WHERE c.fqdn = hosts.fqdn), escrowed_version, escrowed_at, escrow_tried_at, escrow_error,
 	size_at, size_tried_at, size_current_bytes, size_noncurrent_bytes, size_objects, size_error, repo_key_retiring,
 	decommission_requested_at, decommission_requested_by, decommission_due_at, decommission_tried_at, decommission_error,
-	decommissioned_at, decommissioned_objects, copied_at, copy_error`
+	decommissioned_at, decommissioned_objects, copied_at, copy_error,
+	rotation_requested_at, rotation_requested_by, rotation_message, rotation_tried_at, rotation_error`
 
 func scanHost(row pgx.Row) (Host, error) {
 	var h Host
@@ -406,14 +408,20 @@ func scanHost(row pgx.Row) (Host, error) {
 	var credVersion *int
 	var sz storage.Size
 	var d Decommission
-	var dReq, dDue *time.Time
+	var dReq, dDue, rotReq *time.Time
+	var rot Rotation
 	err := row.Scan(&h.FQDN, &h.State, &h.AddedRevision, &h.AddedAt, &h.ConnectedAt, &h.FirstBackupAt, &checked, &findings,
 		&days, &h.CatalogueRefreshedAt, &h.CatalogueError, &h.PruneNeeded, &h.RemovedAt,
 		&credVersion, &h.Escrow.Version, &h.Escrow.At, &h.Escrow.TriedAt, &h.Escrow.Error,
 		&sizeAt, &h.SizeTriedAt, &sz.Current, &sz.Noncurrent, &sz.Objects, &h.SizeError, &h.RepoKeyRetiring,
-		&dReq, &d.RequestedBy, &dDue, &d.TriedAt, &d.Error, &d.DoneAt, &d.Objects, &h.CopiedAt, &h.CopyError)
+		&dReq, &d.RequestedBy, &dDue, &d.TriedAt, &d.Error, &d.DoneAt, &d.Objects, &h.CopiedAt, &h.CopyError,
+		&rotReq, &rot.RequestedBy, &rot.Message, &rot.TriedAt, &rot.Error)
 	if err != nil {
 		return h, notFound(err)
+	}
+	if rotReq != nil {
+		rot.RequestedAt = *rotReq
+		h.Rotation = &rot
 	}
 	if checked != nil {
 		h.Storage = &storage.Report{CheckedAt: *checked, Findings: []storage.Finding{}, NoncurrentDays: days}

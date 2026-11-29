@@ -141,6 +141,7 @@ func (s *Server) maintenanceLoop(ctx context.Context) {
 			s.refreshCatalogueDue(ctx)
 			s.expireCommands(ctx)
 			s.retentionDue(ctx)
+			s.rotationDue(ctx)
 			s.escrowDue(ctx)
 			s.exportDue(ctx)
 			s.measureDue(ctx)

@@ -640,6 +640,9 @@ func (s *Server) IssueEnrollmentCode(ctx context.Context, a Actor, fqdn string) 
 		if h.State == "retired" {
 			return fmt.Errorf("host %s is retired: %w", fqdn, ErrConflict)
 		}
+		if h.Rotation != nil {
+			return fmt.Errorf("the new repository password of %s is not set yet: a code comes once it is, so the host never gets the old password: %w", fqdn, ErrConflict)
+		}
 		if err := q.CreateEnrollmentCode(ctx, newID(), fqdn, creds.HashToken(creds.NormaliseCode(code)), now, expires, a.Name); err != nil {
 			return err
 		}

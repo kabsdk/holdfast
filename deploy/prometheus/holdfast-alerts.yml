@@ -119,8 +119,9 @@ groups:
           summary: "{{ $labels.host }}: a restic password was added to its repository outside Holdfast (holdfast agent show {{ $labels.host }})"
 
       - alert: HoldfastRetentionFailing
-        # The host's last forget-and-prune failed. A repository check that fails before the prune blocks it,
-        # which can mean damage in the repository. The daily run tries again the next day.
+        # The host's last forget-and-prune failed. The storage test and the repository check come before the
+        # forget, and either one failing stops the run (decision 061): the bucket no longer keeps old versions, or
+        # the repository may be damaged. The daily run tries again the next day.
         expr: holdfast_retention_last_run_failed == 1
         labels: {severity: ticket}
         annotations:

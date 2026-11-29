@@ -417,6 +417,44 @@ func TestUIPages(t *testing.T) {
 	if !disabled {
 		t.Fatal("Prune now must stay disabled until the short name is typed")
 	}
+	// With the name and no reason it stays off; with both it goes on (decision 061). It is not pressed.
+	pruneOff := func() bool {
+		var off bool
+		run(t, ctx, "the Prune button", chromedp.Evaluate(`[...document.querySelectorAll('button')].find(b => b.textContent.includes('snapshots now')).disabled`, &off))
+		return off
+	}
+	short, _, _ := strings.Cut(web, ".")
+	field(t, ctx, "to confirm", short)
+	if !pruneOff() {
+		t.Fatal("Prune now must stay disabled until a reason is given")
+	}
+	field(t, ctx, "Why", "a test of the page; nothing is pruned")
+	if pruneOff() {
+		t.Fatal("Prune now stays off with the name and a reason given")
+	}
+
+	// A rotation that has to wait for the repository: the panel says the host is cut off, and keeps restic's words
+	// behind a toggle. The server's side is TestRotateCutsOffFirst; here the answer is stood in for, so nothing is
+	// rotated.
+	open(t, ctx, "#/agents/"+web)
+	run(t, ctx, "open the agent's menu", chromedp.Click(`button[aria-label="More agent actions"]`, chromedp.ByQuery))
+	clickText(t, ctx, "button", "Rotate password")
+	var stood bool
+	run(t, ctx, "answer the rotation as pending", chromedp.Evaluate(`(() => { const real = window.fetch;
+		window.fetch = (u, o) => String(u).endsWith('/rotate') && o && o.method === 'POST'
+			? Promise.resolve(new Response(JSON.stringify({ revoked: true, pending: true, removed_keys: [], escrowed: false,
+				warning: 'a forget or prune runs on the repository: Holdfast sets the new password by itself once it is done',
+				error: 'adding the new password: repository is already locked' }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+			: real(u, o);
+		return true; })()`, &stood))
+	clickText(t, ctx, "button", "Rotate now")
+	waitText(t, ctx, "Certificate revoked: the agent gets nothing more. A forget or prune runs on the repository")
+	waitText(t, ctx, "What restic said")
+	var code bool
+	run(t, ctx, "the rotation panel", chromedp.Evaluate(`[...document.querySelectorAll('.panel')].find(p => p.textContent.includes('Rotate the repository password')).textContent.includes('enroll it with code')`, &code))
+	if code {
+		t.Fatal("a pending rotation has no enrollment code to show")
+	}
 
 	// Roll back: what was deleted or overwritten, to bring back; no time to type (decision 058).
 	open(t, ctx, "#/agents/"+web+"/rollback")

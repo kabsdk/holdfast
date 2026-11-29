@@ -11,22 +11,28 @@ What you can rely on (spec §2.3):
 - Bucket versioning keeps every old object version until the lifecycle rule expires it, even against a
   compromised server (B006, B009, B010).
 
-So the attacker can read this host's backups, and can add new snapshots, but cannot destroy the old ones.
+So the attacker can read this host's backups and add new snapshots, but cannot delete a snapshot through the gateway.
+It can, though, add snapshots dated so that Holdfast's own daily run forgets and prunes the real ones: a snapshot
+dated later on a day the policy keeps one of takes that day's place (decision 061). It needs no report to the server
+for that. `holdfast agent rotate` stops it. What was pruned stays in S3's old versions until the lifecycle rule expires
+them, and a rollback brings it back.
 
 ## 1. Cut the host off
 
-1. **Rotate the repository password and unpin the agent's certificate:**
+1. **Rotate the repository password and unpin the agent's certificate, at once:**
 
    ```
    holdfast agent rotate web01.example.com -m "INC-1234: suspected compromise"
    ```
 
-   This adds a new restic password, removes the old one, unpins the agent's certificate and issues a new
-   enrollment code (spec §3.5a). The escrow file in the bucket gets the new password. From now on the
-   host's certificate gets nothing from the server, not even its own repository: its backups fail.
+   This revokes the agent's certificate at once, then adds a new restic password, removes the old one and issues a
+   new enrollment code (spec §3.5a). The escrow file in the bucket gets the new password. From now on the host's
+   certificate gets nothing from the server, not even its own repository: its backups fail. An upload already under
+   way finishes.
 
-   If it warns that the old key could not be removed (a backup held the lock for too long, say), run it
-   again. The host shows the `rotation` error until the old key is gone.
+   If a forget or prune holds the repository, or the new password cannot be set yet, the answer says so (`pending`)
+   and the host shows `rotation`: it is cut off all the same, and the server sets the password by itself. There is no
+   enrollment code until it has. If the old key could not be removed, the server removes it by itself too.
 
 2. **Look for restic passwords added outside Holdfast.** If `holdfast agent show` lists any (the
    `foreign_keys` alert), an attacker may have added one before the rotation, and it is still there. Remove each
@@ -64,11 +70,30 @@ The attacker may have added snapshots, and may have changed files before the las
   around the time of the compromise.
 - The snapshot just before the first suspicious change is the last good one. Note its ID.
 
-## 3. Rebuild or clean the host, and enroll it again
+## 3. Undo what the attacker did to retention
+
+Forged snapshots can carry any time, and those the agent reported look like the others. A time that fits no
+schedule of the job is a clue, not proof: judge by what changed (`snapshot changes`).
+
+1. **Let a running forget or prune finish.** A revocation does not stop one that has started; `holdfast prunes
+   web01.example.com` shows it while it runs.
+2. **Bring back what the daily runs forgot.** `holdfast prunes web01.example.com` lists each run since the compromise
+   and what it forgot. If one forgot snapshots you want back, roll the repository back to a time before it (spec
+   §3.5b): `holdfast agent rollbacks web01.example.com` lists the moments, the run among them. Back past the rotation,
+   `keys/` stays as it is, so the new password keeps opening the repository and the old one does not come back
+   (decision 061). A rollback to a time before the first forged snapshot leaves none of them behind.
+3. **Delete the forged snapshots that remain**, now: `holdfast snapshot delete web01.example.com <id>... --now
+   --confirm web01 --reason "INC-1234: forged"`. A deletion that waits 7 days would still be waiting when the daily
+   run starts again, once the host has enrolled.
+4. **Check what the daily run would forget next**: `holdfast pending web01.example.com`. Nothing you want to keep
+   should be on it.
+
+## 4. Rebuild or clean the host, and enroll it again
 
 1. Rebuild the host, or clean it if you are sure you can. Restore what you need from the last good
    snapshot. Once it is enrolled, a restore runs through its agent (spec §5.4).
-2. Install the agent, and enroll it with the code `holdfast agent rotate` printed. Enrolling makes the agent a new
+2. Install the agent, and enroll it with the code `holdfast agent rotate` printed. A rotation that had to wait printed
+   none: once the host no longer shows `rotation`, `holdfast agent enroll-code` gives one. Enrolling makes the agent a new
    key and certificate, and the server pins that one. If the code has expired (after 15 minutes), get a new one:
 
    ```
@@ -77,10 +102,10 @@ The attacker may have added snapshots, and may have changed files before the las
 
 3. Check that the next backup succeeds: `holdfast agent events web01.example.com`.
 
-## 4. Keep the record
+## 5. Keep the record
 
 Every step above is in the host's history and in the audit log, with who did it and when:
-`holdfast audit --host web01.example.com`. The rotation is `host.rotated`, the removal of the old key
+`holdfast audit --host web01.example.com`. The revocation is `agent.revoked`, the new password `host.rotated`, the removal of the old key
 `repository.key_removed`, the new escrow file `escrow.written`, the new enrollment `agent.enrolled`, and anything
 the gateway refused the host `gateway.refused`.
 

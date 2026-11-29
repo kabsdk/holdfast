@@ -21,7 +21,8 @@ import (
 //   - restic decides what each policy keeps: `forget --dry-run` per job, grouped by host.
 //   - Holdfast keeps the union over every policy in force during the last 7 days, and forgets the rest by
 //     exact snapshot ID. It forgets only snapshots its agents reported; the others are not its own.
-//   - Then it checks the repository's structure and prunes. A failed check blocks the prune.
+//   - A run that prunes first tests the storage contract and checks the repository's structure; either one failing
+//     stops the run before anything is forgotten (decision 061). Then it forgets and prunes.
 //   - It runs once a day per host, in the middle of the host's longest quiet stretch, so it rarely meets a
 //     backup. Only this server runs forget and prune; agents never do (decision 007).
 //   - Prune now and Delete now are the only bypasses of the 7 days: an admin's, behind the host's typed
@@ -377,12 +378,21 @@ type RunStarted struct {
 	Kind string `json:"kind"`
 }
 
-// beginRun records a run, if none runs on the host already.
-func (s *Server) beginRun(ctx context.Context, fqdn, kind string, a Actor) (int64, error) {
+// beginRun records a run, if none runs on the host already. record writes what a person asked for, such as the
+// audit entry with its reason, in the same transaction: a run whose request is not on record does not start, and
+// leaves the host free for the next one.
+func (s *Server) beginRun(ctx context.Context, fqdn, kind string, a Actor, record func(q *store.Q, run int64) error) (int64, error) {
 	if !s.maintBusy.acquire(fqdn) {
 		return 0, fmt.Errorf("a forget or prune is running on %s already: %w", fqdn, ErrConflict)
 	}
-	id, err := s.st.Q().StartMaintenanceRun(ctx, fqdn, kind, a.Name, s.now())
+	var id int64
+	err := s.st.InTx(ctx, func(q *store.Q) error {
+		var err error
+		if id, err = q.StartMaintenanceRun(ctx, fqdn, kind, a.Name, s.now()); err != nil || record == nil {
+			return err
+		}
+		return record(q, id)
+	})
 	if err != nil {
 		s.maintBusy.release(fqdn)
 		return 0, err
@@ -393,8 +403,8 @@ func (s *Server) beginRun(ctx context.Context, fqdn, kind string, a Actor) (int6
 // pickFunc chooses the snapshots a run forgets.
 type pickFunc func(ctx context.Context) ([]string, error)
 
-// runMaintenance forgets what pick chooses, then, unless it is Delete now, checks the repository and
-// prunes it if something waits for a prune. It records the outcome on the run.
+// runMaintenance forgets what pick chooses and, unless it is Delete now, prunes, after the storage test and the
+// repository check (maintain). It records the outcome on the run.
 func (s *Server) runMaintenance(id int64, fqdn, kind string, a Actor, pick pickFunc) store.MaintenanceRun {
 	defer s.maintBusy.release(fqdn)
 	lock := s.repoLock.get(fqdn)
@@ -435,6 +445,26 @@ func (s *Server) maintain(ctx context.Context, run *store.MaintenanceRun, pick p
 	q := s.st.Q()
 	r.RetryLock = maintRetryLock
 	s.unlockStale(ctx, &r, run)
+	h, err := q.GetHost(ctx, run.FQDN)
+	if err != nil {
+		return err
+	}
+	// Delete now forgets and prunes nothing more (decision 031). Every other run prunes what it forgets, and what
+	// an earlier forget left. Such a run first makes sure that what it deletes can be brought back, and that the
+	// repository is sound, before it forgets anything (decision 061).
+	prune := run.Kind != store.RunDeleteNow && (len(ids) > 0 || h.PruneNeeded)
+	if prune {
+		if err := s.storageGate(ctx, run); err != nil {
+			return err
+		}
+		if err := r.Check(ctx, ""); err != nil {
+			if aerr := q.Audit(ctx, store.AuditEntry{Actor: run.Actor, Source: "system", Action: "repository.prune_blocked", FQDN: run.FQDN,
+				Detail: map[string]any{"run": run.ID, "error": err.Error()}}); aerr != nil {
+				s.log.Error("auditing a blocked prune", "host", run.FQDN, "err", aerr)
+			}
+			return fmt.Errorf("the repository check failed, so nothing was forgotten or pruned: %w", err)
+		}
+	}
 	if len(ids) > 0 {
 		forgotten, err := s.forget(ctx, r, run.FQDN, ids)
 		run.Forgotten = forgotten
@@ -464,18 +494,8 @@ func (s *Server) maintain(ctx context.Context, run *store.MaintenanceRun, pick p
 			return err
 		}
 	}
-	if run.Kind == store.RunDeleteNow {
-		return nil // the space is freed at the next prune (decision 031)
-	}
-	h, err := q.GetHost(ctx, run.FQDN)
-	if err != nil || !h.PruneNeeded {
-		return err
-	}
-	// A structural check first: a damaged repository is not pruned.
-	if err := r.Check(ctx, ""); err != nil {
-		_ = q.Audit(ctx, store.AuditEntry{Actor: run.Actor, Source: "system", Action: "repository.prune_blocked", FQDN: run.FQDN,
-			Detail: map[string]any{"run": run.ID, "error": err.Error()}})
-		return fmt.Errorf("the repository check failed, so nothing was pruned: %w", err)
+	if !prune {
+		return nil // Delete now's space is freed at the next prune (decision 031)
 	}
 	rep, err := r.Prune(ctx)
 	if err != nil {
@@ -487,6 +507,26 @@ func (s *Server) maintain(ctx context.Context, run *store.MaintenanceRun, pick p
 	}
 	return q.Audit(ctx, store.AuditEntry{Actor: run.Actor, Source: "system", Action: "repository.pruned", FQDN: run.FQDN,
 		Detail: map[string]any{"run": run.ID, "kind": run.Kind, "freed": rep.Freed, "remaining": rep.Remaining}})
+}
+
+// storageGate tests the host's storage contract now, as the daily storage test does, and lets a run that prunes go
+// ahead only when every check passed (decision 061). What a prune deletes is then still in S3's old versions until the
+// lifecycle rule expires them. A test that cannot finish fails its checks, so a test that says nothing stops the run
+// too. The test is recorded and audited as the daily one is.
+func (s *Server) storageGate(ctx context.Context, run *store.MaintenanceRun) error {
+	rep, err := s.checkStorage(ctx, run.FQDN)
+	if err == nil && rep.OK() {
+		return nil
+	}
+	why := rep.Summary()
+	if err != nil {
+		why = err.Error()
+	}
+	if aerr := s.st.Q().Audit(ctx, store.AuditEntry{Actor: run.Actor, Source: "system", Action: "repository.prune_blocked", FQDN: run.FQDN,
+		Detail: map[string]any{"run": run.ID, "storage": rep.Codes(), "error": why}}); aerr != nil {
+		s.log.Error("auditing a blocked prune", "host", run.FQDN, "err", aerr)
+	}
+	return fmt.Errorf("the storage failed its contract test (%s), so nothing was forgotten or pruned: %s", strings.Join(rep.Codes(), ", "), why)
 }
 
 // unlockSkew is how far a host's clock may be off the server's for the server to remove the host's stale locks.
@@ -605,7 +645,7 @@ func (s *Server) retentionDue(ctx context.Context) {
 		if last, err := s.st.Q().LastScheduledRun(ctx, h.FQDN); err != nil || (last != nil && !last.Before(slot)) {
 			continue
 		}
-		id, err := s.beginRun(ctx, h.FQDN, store.RunScheduled, systemActor)
+		id, err := s.beginRun(ctx, h.FQDN, store.RunScheduled, systemActor, nil)
 		if err != nil {
 			continue // a run on the host is still going
 		}
@@ -628,11 +668,12 @@ func (s *Server) RunRetention(ctx context.Context, a Actor, fqdn string) (RunSta
 	if _, err := s.st.Q().GetHost(ctx, fqdn); err != nil {
 		return RunStarted{}, fmt.Errorf("host %s: %w", fqdn, err)
 	}
-	id, err := s.beginRun(ctx, fqdn, store.RunNow, a)
+	id, err := s.beginRun(ctx, fqdn, store.RunNow, a, func(q *store.Q, id int64) error {
+		return q.Audit(ctx, store.AuditEntry{Actor: a.Name, Source: a.Source, Action: "retention.run_requested", FQDN: fqdn, Detail: map[string]any{"run": id}})
+	})
 	if err != nil {
 		return RunStarted{}, err
 	}
-	_ = s.st.Q().Audit(ctx, store.AuditEntry{Actor: a.Name, Source: a.Source, Action: "retention.run_requested", FQDN: fqdn, Detail: map[string]any{"run": id}})
 	go s.runMaintenance(id, fqdn, store.RunNow, a, s.pickRetention(fqdn))
 	return RunStarted{Run: id, FQDN: fqdn, Kind: store.RunNow}, nil
 }
@@ -712,18 +753,23 @@ func (s *Server) confirmed(fqdn, typed string) error {
 // PruneNow forgets what the current policy alone drops and prunes, without the 7-day protection
 // (decision 015). It runs in the background.
 func (s *Server) PruneNow(ctx context.Context, a Actor, fqdn string, in PruneNowInput) (RunStarted, error) {
+	// Prune now always says why, as a deletion does (decision 061): the reason goes into the audit log.
+	if strings.TrimSpace(in.Message) == "" {
+		return RunStarted{}, &ValidationError{config.Problems{{Path: "message", Message: "say why: Prune now needs a reason, which goes into the audit log"}}}
+	}
 	if _, err := s.st.Q().GetHost(ctx, fqdn); err != nil {
 		return RunStarted{}, fmt.Errorf("host %s: %w", fqdn, err)
 	}
 	if err := s.confirmed(fqdn, in.Confirm); err != nil {
 		return RunStarted{}, err
 	}
-	id, err := s.beginRun(ctx, fqdn, store.RunPruneNow, a)
+	id, err := s.beginRun(ctx, fqdn, store.RunPruneNow, a, func(q *store.Q, id int64) error {
+		return q.Audit(ctx, store.AuditEntry{Actor: a.Name, Source: a.Source, Action: "retention.prune_now", FQDN: fqdn,
+			Detail: map[string]any{"run": id, "message": in.Message}})
+	})
 	if err != nil {
 		return RunStarted{}, err
 	}
-	_ = s.st.Q().Audit(ctx, store.AuditEntry{Actor: a.Name, Source: a.Source, Action: "retention.prune_now", FQDN: fqdn,
-		Detail: map[string]any{"run": id, "message": in.Message}})
 	pick := func(ctx context.Context) ([]string, error) {
 		pctx, cancel := context.WithTimeout(ctx, planTimeout)
 		defer cancel()
@@ -777,15 +823,16 @@ func (s *Server) DeleteSnapshot(ctx context.Context, a Actor, fqdn, id string, i
 		if err := s.confirmed(fqdn, in.Confirm); err != nil {
 			return DeleteSnapshotResult{}, err
 		}
-		run, err := s.beginRun(ctx, fqdn, store.RunDeleteNow, a)
+		run, err := s.beginRun(ctx, fqdn, store.RunDeleteNow, a, func(q *store.Q, run int64) error {
+			if err := q.SetDeletionReason(ctx, fqdn, sn.ID, a.Name, in.Message); err != nil {
+				return err
+			}
+			return q.Audit(ctx, store.AuditEntry{Actor: a.Name, Source: a.Source, Action: "snapshot.delete_now", FQDN: fqdn, JobID: sn.JobID,
+				Detail: map[string]any{"snapshot": sn.ID, "run": run, "message": in.Message}})
+		})
 		if err != nil {
 			return DeleteSnapshotResult{}, err
 		}
-		if err := s.st.Q().SetDeletionReason(ctx, fqdn, sn.ID, a.Name, in.Message); err != nil {
-			s.log.Warn("keeping a deletion's reason", "host", fqdn, "snapshot", sn.ID, "err", err)
-		}
-		_ = s.st.Q().Audit(ctx, store.AuditEntry{Actor: a.Name, Source: a.Source, Action: "snapshot.delete_now", FQDN: fqdn, JobID: sn.JobID,
-			Detail: map[string]any{"snapshot": sn.ID, "run": run, "message": in.Message}})
 		go s.runMaintenance(run, fqdn, store.RunDeleteNow, a, func(context.Context) ([]string, error) { return []string{sn.ID}, nil })
 		return DeleteSnapshotResult{SnapshotID: sn.ID, Status: "deleting", Run: run}, nil
 	}

@@ -72,8 +72,7 @@ export function PruneNow({ fqdn }) {
   const months = [...new Set(p.snapshots.map((s) => fmtTime(s.time).slice(0, 7)))];
   const list = p.snapshots.filter((s) => !month || fmtTime(s.time).startsWith(month));
   return html`<h1>Delete ${p.count} snapshots now?</h1>
-    <div class="banner error">This skips the 7-day protection. ${p.count} snapshots of ${fqdn}${p.count ? `, taken between ${fmtTime(p.from)} and ${fmtTime(p.to)},` : ''} are forgotten at once, and the repository is pruned.
-      ${p.kept} snapshots stay. Holdfast cannot bring them back; S3's old versions of their data stay until about ${fmtDay(p.really_gone_by)}, and only the storage's owners can recover them.</div>
+    <div class="banner error">This skips the 7-day protection. ${p.count} snapshots of ${fqdn}${p.count ? `, taken between ${fmtTime(p.from)} and ${fmtTime(p.to)},` : ''} are forgotten at once, and the repository is pruned. ${p.kept} snapshots stay. Holdfast cannot bring them back; S3's old versions of their data stay until about ${fmtDay(p.really_gone_by)}, and only the storage's owners can recover them.</div>
     ${p.not_made_by_holdfast > 0 && html`<p class="muted">${p.not_made_by_holdfast} snapshots that Holdfast did not make are left alone.</p>`}
     <p>${p.snapshots.slice(0, 6).map((s) => html`<${Snap} fqdn=${fqdn} id=${s.id} short=${s.short_id} /> `)}${p.count > 6 ? `… and ${p.count - 6} more` : ''}</p>
     ${p.count > 0 && html`<button class="small" onClick=${() => setShown(!shown)}>${shown ? 'Hide the list' : `Show all ${p.count} snapshots`}</button>`}
@@ -83,11 +82,11 @@ export function PruneNow({ fqdn }) {
       <p class="muted">Same list from the CLI: <code>holdfast prune-now ${fqdn} --json</code></p>`}
     <h3>The restic commands the server runs, with its maintenance key</h3>
     <pre>${p.commands.join('\n')}</pre>
-    <label class="field"><span>Why (audit log)</span><input value=${msg} onInput=${(e) => setMsg(e.target.value)} /></label>
+    <label class="field"><span>Why (audit log)</span><input value=${msg} placeholder="Such as: disk full" onInput=${(e) => setMsg(e.target.value)} /></label>
     <label class="field"><span>Type ${p.confirm} to confirm</span><input value=${typed} onInput=${(e) => setTyped(e.target.value)} /></label>
     ${typed && typed !== p.confirm && html`<p class="muted">Type ${p.confirm} exactly to confirm.</p>`}
     <div class="row">
-      <button class="danger" disabled=${typed !== p.confirm || act.busy || act.done} onClick=${() => act.run(() => api.pruneNow(fqdn, { confirm: typed, message: msg }))}>Prune ${p.count} snapshots now</button>
+      <button class="danger" disabled=${!msg.trim() || typed !== p.confirm || act.busy || act.done} onClick=${() => act.run(() => api.pruneNow(fqdn, { confirm: typed, message: msg }))}>Prune ${p.count} snapshots now</button>
       <a class="button" href=${link('agents', fqdn, 'pending')}>Keep the old retention instead</a>
       <button onClick=${() => history.back()}>Cancel</button>
     </div>
