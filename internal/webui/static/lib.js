@@ -40,22 +40,25 @@ export const offsiteLink = (...parts) => '#/offsite/' + parts.map((p) => enc(p))
 // usePoll loads data, and again every interval while the page is open (no live push).
 export function usePoll(load, deps, interval = 10000) {
   const [state, setState] = useState({ data: null, error: null, loading: true });
-  const alive = useRef(true);
+  // epoch moves on when deps change and when the page goes: an answer asked for before that is dropped, in whatever
+  // order the answers come back, so a slow answer for an earlier choice never replaces the current one.
+  const epoch = useRef(0);
   const run = useCallback(async () => {
+    const mine = epoch.current;
     try {
       const data = await load();
-      if (alive.current) setState({ data, error: null, loading: false });
+      if (mine === epoch.current) setState({ data, error: null, loading: false });
     } catch (err) {
-      if (alive.current) setState((s) => ({ data: s.data, error: err, loading: false }));
+      if (mine === epoch.current) setState((s) => ({ data: s.data, error: err, loading: false }));
     }
   }, deps);
   useEffect(() => {
-    alive.current = true;
+    epoch.current++;
     setState({ data: null, error: null, loading: true });
     run();
     const t = interval ? setInterval(run, interval) : null;
     return () => {
-      alive.current = false;
+      epoch.current++;
       if (t) clearInterval(t);
     };
   }, [run]);

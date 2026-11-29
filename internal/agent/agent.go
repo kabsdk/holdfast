@@ -590,8 +590,12 @@ func (a *Agent) queueCommand(c proto.Command) {
 	}
 	if err != nil {
 		a.log.Error("refused a command from the server", "err", err)
-		a.toAck = append(a.toAck, c.ID)
-		// PostgreSQL stores no NUL in text: an event holding one would be refused, and sent again, for ever.
+		// The server keeps its commands in PostgreSQL, which stores no NUL in text: an ID with one was never stored
+		// there, and acknowledging it would make the server refuse the whole poll, and every one after it.
+		if !strings.ContainsRune(c.ID, 0) {
+			a.toAck = append(a.toAck, c.ID)
+		}
+		// The same holds for an event: one holding a NUL would be refused, and sent again, for ever.
 		noNUL := func(s string) string { return strings.ReplaceAll(s, "\x00", "�") }
 		now := a.now().UTC()
 		a.spool(proto.Event{Kind: noNUL(c.Kind), JobID: noNUL(c.JobID), CommandID: noNUL(c.ID), Status: proto.StatusFailed,

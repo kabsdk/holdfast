@@ -39,6 +39,9 @@ func (a *Agent) runRestore(ctx context.Context, c proto.Command) bool {
 	if spec == nil {
 		return fail("refused: the command carries no restore")
 	}
+	if err := validSnapshotID(spec.Snapshot); err != nil {
+		return fail("refused by this host: %v", err)
+	}
 	ev.Detail["snapshot"], ev.Detail["target"] = spec.Snapshot, spec.Target
 	if spec.DryRun {
 		ev.Detail["dry_run"] = "true"

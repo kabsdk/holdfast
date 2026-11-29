@@ -27,6 +27,17 @@ func validCommandID(id string) error {
 	return nil
 }
 
+// snapshotIDRE is a snapshot's ID as restic makes it, in full or shortened: hex only, so restic can never take it for
+// one of its options.
+var snapshotIDRE = regexp.MustCompile(`^[0-9a-f]{8,64}$`)
+
+func validSnapshotID(id string) error {
+	if !snapshotIDRE.MatchString(id) {
+		return fmt.Errorf("%q is not a snapshot ID", id)
+	}
+	return nil
+}
+
 // checkConfig refuses a config with a name the server could not have saved: a job's ID, a PostgreSQL connection's
 // name, or what a PostgreSQL job names.
 func checkConfig(hc proto.HostConfig) error {

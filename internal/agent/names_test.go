@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -85,8 +86,10 @@ func TestServerNamesStayInTheAgentsDirectories(t *testing.T) {
 	ids := []string{"../../escaped", "../escaped-two", "c1", "x\x00y"}
 	for _, id := range ids {
 		a.queueCommand(proto.Command{ID: id, Kind: proto.CommandBackupNow, JobID: "j"})
-		if !slices.Contains(a.toAck, id) {
-			t.Fatalf("a refused command (%q) must be acknowledged, or the server sends it again: %q", id, a.toAck)
+		// Acknowledged, or the server sends it again; but never an ID with a NUL, which the server cannot have stored,
+		// and whose acknowledgement it would refuse with the whole poll.
+		if nul := strings.ContainsRune(id, 0); slices.Contains(a.toAck, id) == nul {
+			t.Fatalf("a refused command (%q) acknowledged: %v, want %v: %q", id, nul, !nul, a.toAck)
 		}
 	}
 	if c, ok := a.nextCommand(false); ok {
@@ -107,6 +110,16 @@ func TestServerNamesStayInTheAgentsDirectories(t *testing.T) {
 	}
 	if _, _, err := a.sourceRunner("../../escaped", proto.RestoreSource{FQDN: "web02.example.com"}); err == nil {
 		t.Fatalf("a restore's source directory must not lead out of the state directory")
+	}
+	// A restore's snapshot ID goes to restic: anything but hex is refused before restic sees it, as it could be taken
+	// for one of restic's options.
+	before := len(spooled(t, a))
+	a.runRestore(context.Background(), proto.Command{ID: "5c1e7a2b-8d3f-4a6e-9b0c-2d4f6a8b0c1e", Kind: proto.CommandRestore,
+		Restore: &proto.RestoreSpec{Snapshot: "--cache-dir=" + filepath.Join(top, "escaped-cache"), Target: proto.TargetNew}})
+	if evs := spooled(t, a); len(evs) != before+1 || !slices.ContainsFunc(evs, func(ev proto.Event) bool {
+		return ev.Kind == proto.KindRestore && ev.Status == proto.StatusFailed && strings.Contains(ev.Error, "is not a snapshot ID")
+	}) {
+		t.Fatalf("a restore of a snapshot ID that is not one must fail before restic runs: %+v", evs)
 	}
 
 	if m := escaped(); len(m) > 0 {

@@ -603,12 +603,37 @@ func (s *Server) Find(ctx context.Context, fqdn string, in FindInput) ([]FoundIn
 		return nil, err
 	}
 	defer cleanup()
-	found, err := r.Find(fctx, pattern, opts, only...)
-	if errors.Is(fctx.Err(), context.DeadlineExceeded) {
-		return nil, fmt.Errorf("find stopped after %s; narrow the pattern: %w", findTimeout, ErrTimeout)
-	}
-	if err != nil {
-		return nil, err
+	// Added or removed compares snapshots by what restic find saw in them, so only the ones in the repository while it
+	// ran count: they are read before and after it, and the find runs again if they changed meanwhile.
+	var found []restic.Found
+	var searched map[string]bool
+	for try := 1; ; try++ {
+		var before []restic.Snapshot
+		if in.Only != "" {
+			before, err = r.Snapshots(fctx)
+		}
+		if err == nil {
+			found, err = r.Find(fctx, pattern, opts, only...)
+		}
+		var after []restic.Snapshot
+		if err == nil && in.Only != "" {
+			after, err = r.Snapshots(fctx)
+		}
+		if errors.Is(fctx.Err(), context.DeadlineExceeded) {
+			return nil, fmt.Errorf("find stopped after %s; narrow the pattern: %w", findTimeout, ErrTimeout)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if in.Only == "" {
+			break
+		}
+		if searched = sameSnapshots(before, after); searched != nil {
+			break
+		}
+		if try == 3 {
+			return nil, fmt.Errorf("the repository's snapshots changed during each of 3 finds; try again: %w", ErrConflict)
+		}
 	}
 	// The gone ones too, for added or removed: they say whether a job's oldest snapshot is its first.
 	list, err := s.st.Q().ListSnapshots(ctx, fqdn, store.SnapshotFilter{WithGone: in.Only != ""})
@@ -628,32 +653,57 @@ func (s *Server) Find(ctx context.Context, fqdn string, in FindInput) ([]FoundIn
 		out = append(out, FoundIn{Snapshot: f.Snapshot, ShortID: sn.ShortID, Time: sn.Time, JobID: sn.JobID, Matches: f.Matches})
 	}
 	if in.Only != "" {
-		return changedIn(out, list, in.Only), nil
+		return changedIn(out, list, searched, in.Only), nil
 	}
 	return out, nil
 }
 
+// sameSnapshots is the set of snapshot IDs in both lists, or nil when they differ.
+func sameSnapshots(a, b []restic.Snapshot) map[string]bool {
+	if len(a) != len(b) {
+		return nil
+	}
+	ids := map[string]bool{}
+	for _, sn := range a {
+		ids[sn.ID] = true
+	}
+	for _, sn := range b {
+		if !ids[sn.ID] {
+			return nil
+		}
+	}
+	return ids
+}
+
 // changedIn turns a find's matches into where they were added or removed (spec §5.2): each snapshot of a job against
-// the one before it that the repository still holds, by path. A match in a job's oldest snapshot counts as added
-// there, marked FirstBackup, or OlderGone when older snapshots of the job are gone. Snapshots of no job, and ones the
-// catalogue has not read yet, are left out. Newest first.
-func changedIn(found []FoundIn, snaps []store.Snapshot, only string) []FoundIn {
+// the one before it, by path. Only the catalogue's snapshots that the find searched take part: in the catalogue, not
+// gone, and in the repository while it ran (searched). The one before is the one Changes compares with: the newest
+// with an earlier time, and of those at that time the first by ID, as ListSnapshots orders them. A match in a
+// snapshot with none before it counts as added there, marked FirstBackup, or OlderGone when the job had snapshots
+// before it that are gone. Snapshots of no job are left out. Newest first.
+func changedIn(found []FoundIn, snaps []store.Snapshot, searched map[string]bool, only string) []FoundIn {
 	matches := map[string][]restic.Node{}
 	for _, f := range found {
 		matches[f.Snapshot] = f.Matches
 	}
 	jobs := map[string][]store.Snapshot{}
-	firstSeen := map[string]time.Time{} // each job's oldest snapshot, gone ones included
+	var others []store.Snapshot // the job's snapshots that take no part: gone, or not searched
 	for _, sn := range snaps {
-		if sn.JobID == "" {
-			continue
-		}
-		if t, ok := firstSeen[sn.JobID]; !ok || sn.Time.Before(t) {
-			firstSeen[sn.JobID] = sn.Time
-		}
-		if sn.GoneAt == nil {
+		switch {
+		case sn.JobID == "":
+		case sn.GoneAt == nil && searched[sn.ID]:
 			jobs[sn.JobID] = append(jobs[sn.JobID], sn)
+		default:
+			others = append(others, sn)
 		}
+	}
+	olderGone := func(sn store.Snapshot) bool {
+		for _, o := range others {
+			if o.JobID == sn.JobID && o.Time.Before(sn.Time) {
+				return true
+			}
+		}
+		return false
 	}
 	without := func(a, b []restic.Node) []restic.Node { // what a holds and b does not
 		in := map[string]bool{}
@@ -676,13 +726,23 @@ func changedIn(found []FoundIn, snaps []store.Snapshot, only string) []FoundIn {
 			}
 			return list[i].ID < list[j].ID
 		})
-		if first := list[0]; only == "added" && len(matches[first.ID]) > 0 {
-			gone := firstSeen[first.JobID].Before(first.Time)
-			out = append(out, FoundIn{Snapshot: first.ID, ShortID: first.ShortID, Time: first.Time, JobID: first.JobID, Change: only,
-				Matches: matches[first.ID], FirstBackup: !gone, OlderGone: gone})
-		}
-		for i := 1; i < len(list); i++ {
-			before, sn := list[i-1], list[i]
+		for i, sn := range list {
+			j := i - 1
+			for j >= 0 && !list[j].Time.Before(sn.Time) { // the same time is not before, as in Changes
+				j--
+			}
+			if j < 0 {
+				if only == "added" && len(matches[sn.ID]) > 0 {
+					gone := olderGone(sn)
+					out = append(out, FoundIn{Snapshot: sn.ID, ShortID: sn.ShortID, Time: sn.Time, JobID: sn.JobID, Change: only,
+						Matches: matches[sn.ID], FirstBackup: !gone, OlderGone: gone})
+				}
+				continue
+			}
+			for j > 0 && list[j-1].Time.Equal(list[j].Time) {
+				j--
+			}
+			before := list[j]
 			got := without(matches[sn.ID], matches[before.ID])
 			if only == "removed" {
 				got = without(matches[before.ID], matches[sn.ID])

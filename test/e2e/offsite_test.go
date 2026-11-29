@@ -326,6 +326,15 @@ func TestOffsite(t *testing.T) {
 	waitText(t, ctx, "Restore from")
 	clickText(t, ctx, "button", "Site B copy")
 	waitText(t, ctx, "from site B")
+	// The off-site job page has Find a file, on the off-site copies, with the same Show as site A's.
+	open(t, ctx, "#/offsite/agents/"+fqdn+"/jobs/data")
+	waitText(t, ctx, "Find a file")
+	clickText(t, ctx, "button", "Options")
+	var show int
+	run(t, ctx, "the off-site Find's Show", chromedp.Evaluate(`document.querySelectorAll('.findfile .findopts select').length`, &show))
+	if show != 1 {
+		t.Fatal("the off-site job page's Find a file must have Show, as site A's has")
+	}
 	if errs := errs(); len(errs) > 0 {
 		t.Fatalf("the UI logged errors:\n%s", strings.Join(errs, "\n"))
 	}

@@ -33,9 +33,21 @@ func TestChangedIn(t *testing.T) {
 	}
 	snaps := []store.Snapshot{
 		sn("s3", "data", 5, nil), sn("s2", "data", 4, nil), sn("s1", "data", 2, nil),
+		// Live in the catalogue, but gone from the repository before the find, so not searched: no part in it, rather
+		// than an empty snapshot that removes and adds everything.
+		sn("sx", "data", 3, nil),
+		// Read by the catalogue after the find ran: not searched either.
+		sn("s4", "data", 6, nil),
 		// other's oldest kept snapshot is not its first: an older one is gone.
 		sn("o0", "other", 1, &gone), sn("o1", "other", 3, nil), sn("o2", "other", 6, nil),
 		sn("x1", "", 4, nil), // not made by a job
+		// Two snapshots at the same time: neither is before the other, as in Changes, and the one after them is
+		// compared with the first by ID; a gone one at that same time is not older.
+		sn("tb", "tie", 7, nil), sn("ta", "tie", 7, nil), sn("tc", "tie", 8, nil), sn("tg", "tie", 7, &gone),
+	}
+	searched := map[string]bool{}
+	for _, id := range []string{"s1", "s2", "s3", "o1", "o2", "x1", "n1", "ta", "tb", "tc"} {
+		searched[id+"000000000000"] = true
 	}
 	at := func(id string, paths ...string) FoundIn {
 		f := FoundIn{Snapshot: id + "000000000000", ShortID: id}
@@ -48,6 +60,7 @@ func TestChangedIn(t *testing.T) {
 		at("s1", "/d/a.txt", "/d/b.txt"), at("s2", "/d/a.txt", "/d/c.txt"), at("s3", "/d/a.txt", "/d/c.txt"),
 		at("o1", "/o/a.txt"), at("o2", "/o/a.txt"), at("x1", "/x/a.txt"),
 		at("n1", "/n/a.txt"), // newer than the catalogue
+		at("ta", "/t/x"), at("tb", "/t/x", "/t/y"), at("tc", "/t/x"),
 	}
 	type row struct {
 		snap, against string
@@ -56,7 +69,7 @@ func TestChangedIn(t *testing.T) {
 	}
 	got := func(only string) []row {
 		var out []row
-		for _, f := range changedIn(found, snaps, only) {
+		for _, f := range changedIn(found, snaps, searched, only) {
 			r := row{snap: f.ShortID, against: f.AgainstShortID, first: f.FirstBackup, older: f.OlderGone}
 			for _, m := range f.Matches {
 				r.paths = append(r.paths, m.Path)
@@ -76,8 +89,11 @@ func TestChangedIn(t *testing.T) {
 	if r, want := got("removed"), []row{{snap: "s2", against: "s1", paths: []string{"/d/b.txt"}}}; !eq(r, want) {
 		t.Fatalf("removed: %+v, want %+v", r, want)
 	}
-	// Added, newest first: c.txt in s2; o1 holds a.txt as other's oldest kept snapshot; s1 is data's first backup.
+	// Added, newest first: ta and tb are both tie's first backup; c.txt in s2; o1 holds a.txt as other's oldest kept
+	// snapshot; s1 is data's first backup.
 	want := []row{
+		{snap: "ta", paths: []string{"/t/x"}, first: true},
+		{snap: "tb", paths: []string{"/t/x", "/t/y"}, first: true},
 		{snap: "s2", against: "s1", paths: []string{"/d/c.txt"}},
 		{snap: "o1", paths: []string{"/o/a.txt"}, older: true},
 		{snap: "s1", paths: []string{"/d/a.txt", "/d/b.txt"}, first: true},
