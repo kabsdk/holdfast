@@ -153,6 +153,9 @@ func (s *Server) Enroll(ctx context.Context, req proto.EnrollRequest, certificat
 	if h.State == "retired" {
 		return refuse(errors.New("host is retired"))
 	}
+	if h.Rotation != nil {
+		return refuse(errors.New("the host's rotation is not finished: its new repository password is not set yet"))
+	}
 	if err := s.checkProtocol(req.Facts); err != nil {
 		return refuse(err)
 	}

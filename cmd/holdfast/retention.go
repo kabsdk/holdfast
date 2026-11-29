@@ -309,7 +309,7 @@ func pruneNowCmd() *cobra.Command {
 				if p.GoneBy != nil {
 					fmt.Printf("S3 keeps the deleted data's old versions until about %s (the bucket's lifecycle rule)\n", day(p.GoneBy))
 				}
-				fmt.Printf("\nto go ahead: holdfast prune-now %s --confirm %s\n", a[0], p.Confirm)
+				fmt.Printf("\nto go ahead: holdfast prune-now %s --confirm %s --reason '…'\n", a[0], p.Confirm)
 				return nil
 			}
 			var res runStarted
@@ -320,7 +320,7 @@ func pruneNowCmd() *cobra.Command {
 			return startedOrWait(raw, res, wait, timeout, "Prune now")
 		}}
 	c.Flags().StringVar(&confirm, "confirm", "", "the host's short name, typed to confirm")
-	c.Flags().StringVarP(&msg, "message", "m", "", "why, for the audit log")
+	c.Flags().StringVarP(&msg, "reason", "m", "", "why, for the audit log: required with --confirm")
 	c.Flags().BoolVar(&wait, "wait", false, "wait for the run to finish")
 	c.Flags().DurationVar(&timeout, "timeout", time.Hour, "with --wait: how long to wait")
 	return c

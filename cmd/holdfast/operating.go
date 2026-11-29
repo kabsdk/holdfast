@@ -16,15 +16,17 @@ import (
 
 func hostOperatingCmds() []*cobra.Command {
 	var rotateMsg string
-	rotate := &cobra.Command{Use: "rotate <agent>", Short: "After a compromise: a new repository password, the agent's certificate unpinned, and a new enrollment code (docs/runbooks/compromised-host.md)",
+	rotate := &cobra.Command{Use: "rotate <agent>", Short: "After a compromise: the agent's certificate revoked at once, then a new repository password and a new enrollment code (docs/runbooks/compromised-host.md)",
 		Args: cobra.ExactArgs(1), RunE: func(_ *cobra.Command, a []string) error {
 			var res struct {
-				CredentialsVersion int        `json:"credentials_version"`
-				NewKey             string     `json:"new_key"`
-				RemovedKeys        []string   `json:"removed_keys"`
-				Escrowed           bool       `json:"escrowed"`
-				Warning            string     `json:"warning"`
-				Enrollment         enrollment `json:"enrollment"`
+				Pending            bool        `json:"pending"`
+				CredentialsVersion int         `json:"credentials_version"`
+				NewKey             string      `json:"new_key"`
+				RemovedKeys        []string    `json:"removed_keys"`
+				Escrowed           bool        `json:"escrowed"`
+				Warning            string      `json:"warning"`
+				Error              string      `json:"error"`
+				Enrollment         *enrollment `json:"enrollment"`
 			}
 			raw, err := call("POST", "/api/v1/agents/"+url.PathEscape(a[0])+"/rotate", map[string]any{"message": rotateMsg}, &res)
 			if err != nil {
@@ -34,16 +36,26 @@ func hostOperatingCmds() []*cobra.Command {
 				printJSON(raw)
 				return nil
 			}
-			fmt.Printf("%s has a new repository password (key %s, credentials version %d); removed key %s.\n"+
-				"Its agent's certificate is unpinned: the host gets nothing more until it enrolls again.\n",
-				a[0], res.NewKey, res.CredentialsVersion, strings.Join(res.RemovedKeys, ", "))
-			if res.Escrowed {
-				fmt.Println("The escrow file in the bucket holds the new password.")
+			fmt.Printf("%s's agent certificate is revoked: the host gets nothing more until it enrolls again.\n", a[0])
+			if res.Pending {
+				fmt.Printf("Its new repository password is not set yet; Holdfast sets it by itself. Then get an enrollment code with\n"+
+					"  holdfast agent enroll-code %s\n", a[0])
+			} else {
+				fmt.Printf("It has a new repository password (key %s, credentials version %d); removed key %s.\n",
+					res.NewKey, res.CredentialsVersion, strings.Join(res.RemovedKeys, ", "))
+				if res.Escrowed {
+					fmt.Println("The escrow file in the bucket holds the new password.")
+				}
+				if res.Enrollment != nil {
+					fmt.Printf("\nOnce the host is clean or rebuilt, enroll it again.\n%s", res.Enrollment.howTo())
+					fmt.Println("\nEnrolling makes the host a new key of its own; the old certificate no longer works.")
+				}
 			}
-			fmt.Printf("\nOnce the host is clean or rebuilt, enroll it again.\n%s", res.Enrollment.howTo())
-			fmt.Println("\nEnrolling makes the host a new key of its own; the old certificate no longer works.")
 			if res.Warning != "" {
 				fmt.Println("\nwarning:", res.Warning)
+			}
+			if res.Error != "" {
+				fmt.Println("restic said:", res.Error)
 			}
 			return nil
 		}}
@@ -378,8 +390,15 @@ func printOperating(h hostView) {
 			}
 		}
 	}
-	if h.RepoKeyRetiring != "" {
-		fmt.Printf("ALERT: the old repository password still opens the repository (key %s): run holdfast agent rotate %s again\n", h.RepoKeyRetiring, h.FQDN)
+	switch r := h.Rotation; {
+	case r != nil:
+		fmt.Printf("ROTATION: the agent's certificate is revoked (%s, by %s); Holdfast sets the new repository password by itself, then holdfast agent enroll-code %s\n",
+			r.RequestedAt.Local().Format("2006-01-02 15:04"), r.RequestedBy, h.FQDN)
+		if r.Error != "" {
+			fmt.Println("  the last try failed:", r.Error)
+		}
+	case h.RepoKeyRetiring != "":
+		fmt.Printf("ALERT: the old repository password still opens the repository (key %s); Holdfast removes it by itself\n", h.RepoKeyRetiring)
 	}
 	if s := h.Size; s != nil {
 		fmt.Printf("repository: %s in %d objects, and %s in old versions kept by S3 (measured %s)\n",

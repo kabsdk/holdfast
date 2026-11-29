@@ -127,6 +127,8 @@ func TestEscrowSizeAndRotate(t *testing.T) {
 
 	// Rotate: a new password, the old one gone, the token revoked, a new code.
 	var rot struct {
+		Revoked            bool     `json:"revoked"`
+		Pending            bool     `json:"pending"`
 		CredentialsVersion int      `json:"credentials_version"`
 		NewKey             string   `json:"new_key"`
 		RemovedKeys        []string `json:"removed_keys"`
@@ -137,7 +139,7 @@ func TestEscrowSizeAndRotate(t *testing.T) {
 		} `json:"enrollment"`
 	}
 	must(t, json.Unmarshal(e.cli("agent", "rotate", fqdn, "-m", "e2e: suspected compromise"), &rot))
-	if rot.Warning != "" || len(rot.RemovedKeys) != 1 || !rot.Escrowed || rot.Enrollment.Code == "" || rot.NewKey == "" {
+	if !rot.Revoked || rot.Pending || rot.Warning != "" || len(rot.RemovedKeys) != 1 || !rot.Escrowed || rot.Enrollment.Code == "" || rot.NewKey == "" {
 		t.Fatalf("rotate: %+v", rot)
 	}
 	if _, err := old.Snapshots(ctx); err == nil {
@@ -181,7 +183,7 @@ func TestEscrowSizeAndRotate(t *testing.T) {
 	for _, x := range e.audit(fqdn) {
 		actions = append(actions, x.Action)
 	}
-	for _, want := range []string{"host.rotated", "repository.key_removed", "escrow.written"} {
+	for _, want := range []string{"agent.revoked", "host.rotated", "repository.key_removed", "escrow.written"} {
 		if !slices.Contains(actions, want) {
 			t.Errorf("no %s in the audit log: %v", want, actions)
 		}

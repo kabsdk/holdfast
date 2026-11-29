@@ -55,10 +55,15 @@ func problems(v HostView, now time.Time, retentionFailed, escrowOn bool) []Probl
 	if v.RollingBack {
 		add("rollback", "warning", "", "its repository is being rolled back; its agent is paused meanwhile (holdfast agent rollbacks %s)", v.FQDN)
 	}
-	if v.RepoKeyRetiring != "" {
-		add("rotation", "error", "", "the old repository password still opens the repository (key %s): run holdfast agent rotate %s again", v.RepoKeyRetiring, v.FQDN)
+	switch r := v.Rotation; {
+	case r != nil && r.Error != "":
+		add("rotation", "error", "", "certificate revoked; setting the new repository password failed, and Holdfast tries again by itself")
+	case r != nil:
+		add("rotation", "warning", "", "certificate revoked; Holdfast sets the new repository password by itself")
+	case v.RepoKeyRetiring != "":
+		add("rotation", "error", "", "the old repository password still opens the repository (key %s); Holdfast removes it by itself", v.RepoKeyRetiring)
 	}
-	if v.State == "awaiting_enrollment" && v.Agent != nil {
+	if v.State == "awaiting_enrollment" && v.Agent != nil && v.Rotation == nil {
 		add("enroll", "warning", "", "waiting for the host to enroll again with its new code; until then it gets no config and reports nothing")
 	}
 	switch {

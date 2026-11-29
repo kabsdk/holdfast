@@ -139,7 +139,7 @@ func TestRetentionProtectionPruneAndDelete(t *testing.T) {
 	}
 
 	// Within the 7 days, the daily run forgets nothing.
-	id, err := s.beginRun(ctx, fqdn, store.RunNow, root)
+	id, err := s.beginRun(ctx, fqdn, store.RunNow, root, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +149,7 @@ func TestRetentionProtectionPruneAndDelete(t *testing.T) {
 
 	// 8 days later, A and B go, D stays: it is not Holdfast's. Then the check passes and restic prunes.
 	offset = 8 * 24 * time.Hour
-	id, _ = s.beginRun(ctx, fqdn, store.RunNow, root)
+	id, _ = s.beginRun(ctx, fqdn, store.RunNow, root, nil)
 	run := s.runMaintenance(id, fqdn, store.RunNow, root, s.pickRetention(fqdn))
 	if run.Status != "success" || !slices.Equal(run.Forgotten, []string{snapA, snapB}) || !run.Pruned || run.Freed != "1.500 KiB" {
 		t.Fatalf("after the 7 days: %+v", run)

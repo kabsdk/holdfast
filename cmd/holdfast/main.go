@@ -196,7 +196,12 @@ type hostView struct {
 	} `json:"size"`
 	SizeError       string `json:"size_error"`
 	RepoKeyRetiring string `json:"repo_key_retiring"`
-	Decommission    *struct {
+	Rotation        *struct {
+		RequestedAt time.Time `json:"requested_at"`
+		RequestedBy string    `json:"requested_by"`
+		Error       string    `json:"error"`
+	} `json:"rotation"`
+	Decommission *struct {
 		RequestedBy string     `json:"requested_by"`
 		DueAt       time.Time  `json:"due_at"`
 		DoneAt      *time.Time `json:"done_at"`

@@ -28,8 +28,8 @@ import (
 //   - escrow: each host's repository password, encrypted to an offline age key, in escrow/<fqdn>.age in the
 //     bucket (decision 036);
 //   - size: once a day, each host's prefix is listed with its versions;
-//   - rotate: after a compromise, a new repository password, the agent's certificate unpinned and a new
-//     enrollment code;
+//   - rotate: after a compromise, the agent's certificate revoked at once, then a new repository password and a new
+//     enrollment code, which the server finishes by itself when it cannot at once (decision 061);
 //   - decommission: a removed host's repository is deleted, 7 days after an admin asked for it.
 
 const (
@@ -47,6 +47,30 @@ type operating struct {
 	escrowMu    sync.Mutex  // one escrow write at a time, so an older password never lands after a newer one
 	measuring   atomic.Bool // a size listing is under way
 	decommiting atomic.Bool // a decommission is under way
+	rotationMu  sync.Mutex
+	rotationAt  map[string]time.Time // when rotationDue last tried what a host's rotation left
+}
+
+func (o *operating) rotationDue(fqdn string, now time.Time) bool {
+	o.rotationMu.Lock()
+	defer o.rotationMu.Unlock()
+	t, ok := o.rotationAt[fqdn]
+	return !ok || now.Sub(t) >= rotationRetry
+}
+
+func (o *operating) rotationTried(fqdn string, now time.Time) {
+	o.rotationMu.Lock()
+	defer o.rotationMu.Unlock()
+	if o.rotationAt == nil {
+		o.rotationAt = map[string]time.Time{}
+	}
+	o.rotationAt[fqdn] = now
+}
+
+func (o *operating) rotationAsked(fqdn string) {
+	o.rotationMu.Lock()
+	defer o.rotationMu.Unlock()
+	delete(o.rotationAt, fqdn)
 }
 
 /* ---------------- escrow ---------------- */
@@ -253,6 +277,11 @@ func (s *Server) measureJobs(ctx context.Context, fqdn string) {
 
 /* ---------------- rotate ---------------- */
 
+const (
+	rotationRetry   = 15 * time.Minute // what a rotation left is tried again after this (rotationDue)
+	rotationTimeout = 30 * time.Minute // one try at it: two restic key commands, each waiting up to rotateLockWait
+)
+
 // RotateInput is why the password is rotated, for the audit log.
 type RotateInput struct {
 	Message string `json:"message"`
@@ -260,24 +289,35 @@ type RotateInput struct {
 
 // RotateResult is the outcome of RotateHost.
 type RotateResult struct {
-	CredentialsVersion int        `json:"credentials_version"`
-	NewKey             string     `json:"new_key"`      // the repository key of the new password
-	RemovedKeys        []string   `json:"removed_keys"` // the old password's key, and any left by an unfinished rotation
-	Enrollment         Enrollment `json:"enrollment"`
-	Escrowed           bool       `json:"escrowed"` // the escrow file holds the new password
-	// Warning says what is not done yet, such as an old key that could not be removed.
+	// Revoked is always true: the agent's certificate is revoked first, whatever else runs (decision 061).
+	Revoked bool `json:"revoked"`
+	// Pending is true while the new password is not set yet: Holdfast sets it by itself, and the host can enroll
+	// again only once it is.
+	Pending            bool        `json:"pending"`
+	CredentialsVersion int         `json:"credentials_version,omitempty"`
+	NewKey             string      `json:"new_key,omitempty"` // the repository key of the new password
+	RemovedKeys        []string    `json:"removed_keys"`      // the old password's key, and any left by an unfinished rotation
+	Enrollment         *Enrollment `json:"enrollment,omitempty"`
+	Escrowed           bool        `json:"escrowed"` // the escrow file holds the new password
+	// Warning says, in a few words, what is not done yet, such as the new password while a prune runs, or an old key
+	// that could not be removed. Holdfast finishes both by itself. Error is why the new password could not be set, as
+	// restic said it.
 	Warning string `json:"warning,omitempty"`
+	Error   string `json:"error,omitempty"`
 }
 
-// RotateHost is what to do when a host is compromised:
-//  1. a new repository password is added to the repository, and opens it;
-//  2. the server stores it, and the agent's certificate is unpinned, so the host no longer gets anything;
+// RotateHost is what to do when a host is compromised (decision 061):
+//  1. at once, the agent's certificate is revoked, with the host's open enrollment codes: the host gets nothing
+//     more, not even its own repository, whatever else runs;
+//  2. a new repository password is added to the repository and opens it, and the server stores it;
 //  3. the old password's key is removed from the repository;
 //  4. the escrow file is written again, and a new enrollment code issued.
 //
-// The new password is stored before the old key is removed, so a crash in between never leaves the
-// repository without a password the server has. An old key that could not be removed stays on record and is
-// removed by the next rotation.
+// Steps 2 to 4 need the repository to themselves. While a forget or prune runs on the host, or when step 2 fails, the
+// host stays cut off and the server does them by itself (rotationDue). No enrollment code is issued until the new
+// password is stored, so the host never gets the old one again; then `holdfast agent enroll-code` gives one. The new
+// password is stored before the old key is removed, so a crash in between never leaves the repository without a
+// password the server has. An old key that could not be removed stays on record, and the server removes it by itself.
 func (s *Server) RotateHost(ctx context.Context, a Actor, fqdn string, in RotateInput) (RotateResult, error) {
 	if s.set.IsVault() {
 		return RotateResult{}, fmt.Errorf("a compromised host is rotated on the server's pages; its off-site copies have a password of their own, which the host never had: %w", ErrConflict)
@@ -289,28 +329,62 @@ func (s *Server) RotateHost(ctx context.Context, a Actor, fqdn string, in Rotate
 	if h.State == "retired" {
 		return RotateResult{}, fmt.Errorf("host %s is removed; add it again before rotating its password: %w", fqdn, ErrConflict)
 	}
-	if !s.maintBusy.acquire(fqdn) {
-		return RotateResult{}, fmt.Errorf("a forget or prune is running on %s; try again when it is done: %w", fqdn, ErrConflict)
-	}
-	defer s.maintBusy.release(fqdn)
-
-	old, cleanup, err := s.maintRunner(ctx, fqdn)
+	now := s.now()
+	err = s.st.InTx(ctx, func(q *store.Q) error {
+		if err := q.RevokeAgent(ctx, fqdn, "revoked:"+hex.EncodeToString(creds.Random(16))); err != nil {
+			return err
+		}
+		if err := q.RevokeEnrollmentCodes(ctx, fqdn, now); err != nil {
+			return err
+		}
+		if err := q.RequestRotation(ctx, fqdn, a.Name, in.Message, now); err != nil {
+			return err
+		}
+		return q.Audit(ctx, store.AuditEntry{Actor: a.Name, Source: a.Source, Action: "agent.revoked", FQDN: fqdn,
+			Detail: map[string]any{"agent_certificate": "unpinned", "for": "rotation", "message": in.Message}})
+	})
 	if err != nil {
 		return RotateResult{}, err
 	}
+	s.op.rotationAsked(fqdn)
+	res := RotateResult{Revoked: true, Pending: true, RemovedKeys: []string{}}
+	if !s.maintBusy.acquire(fqdn) {
+		res.Warning = "a forget or prune runs on the repository: Holdfast sets the new password by itself once it is done"
+		return res, nil
+	}
+	defer s.maintBusy.release(fqdn)
+	if err := s.rotatePassword(ctx, a, fqdn, a.Name, in.Message, true, &res); err != nil {
+		if rerr := s.st.Q().RotationTried(ctx, fqdn, s.now(), err.Error()); rerr != nil {
+			s.log.Error("recording a rotation's try", "host", fqdn, "err", rerr)
+		}
+		res.Warning, res.Error = "the new password could not be set yet: Holdfast tries again by itself", err.Error()
+	}
+	return res, nil
+}
+
+// rotatePassword is a rotation's steps 2 to 4 (RotateHost), for a host whose certificate is revoked. The caller holds
+// the host's maintenance slot. issue is whether to issue the enrollment code: only when a person waits for it.
+func (s *Server) rotatePassword(ctx context.Context, a Actor, fqdn, requestedBy, message string, issue bool, res *RotateResult) error {
+	h, err := s.st.Q().GetHost(ctx, fqdn)
+	if err != nil {
+		return err
+	}
+	old, cleanup, err := s.maintRunner(ctx, fqdn)
+	if err != nil {
+		return err
+	}
 	defer cleanup()
 	old.RetryLock = rotateLockWait
-	res := RotateResult{RemovedKeys: []string{}}
 	// An earlier rotation's old key that could not be removed goes first, with the current password.
 	if h.RepoKeyRetiring != "" {
 		if err := s.removeOldKey(ctx, a, old, fqdn, h.RepoKeyRetiring); err != nil {
-			return RotateResult{}, fmt.Errorf("an earlier rotation left key %s, which the old password opens, and it cannot be removed: %w", h.RepoKeyRetiring, err)
+			return fmt.Errorf("an earlier rotation left key %s, which the old password opens, and it cannot be removed: %w", h.RepoKeyRetiring, err)
 		}
 		res.RemovedKeys = append(res.RemovedKeys, h.RepoKeyRetiring)
 	}
 	keys, err := old.Keys(ctx)
 	if err != nil {
-		return RotateResult{}, fmt.Errorf("listing the repository's keys: %w", err)
+		return fmt.Errorf("listing the repository's keys: %w", err)
 	}
 	oldKey := ""
 	for _, k := range keys {
@@ -319,29 +393,32 @@ func (s *Server) RotateHost(ctx context.Context, a Actor, fqdn string, in Rotate
 		}
 	}
 	if oldKey == "" {
-		return RotateResult{}, errors.New("restic key list shows no key for the current password")
+		return errors.New("restic key list shows no key for the current password")
 	}
 
 	pw := creds.NewPassword()
 	pf, pfCleanup, err := s.passwordFile(fqdn, pw)
 	if err != nil {
-		return RotateResult{}, err
+		return err
 	}
 	defer pfCleanup()
 	newKey, err := old.AddKey(ctx, pf)
 	if err != nil {
-		return RotateResult{}, fmt.Errorf("adding the new password: %w", err)
+		return fmt.Errorf("adding the new password: %w", err)
 	}
 	next := old
 	next.PasswordFile = pf
 	if nk, err := next.Keys(ctx); err != nil || !slices.ContainsFunc(nk, func(k restic.RepoKey) bool { return k.ID == newKey && k.Current }) {
-		return RotateResult{}, fmt.Errorf("the new password does not open the repository (%v); nothing was changed, and key %s may be removed", err, newKey)
+		return fmt.Errorf("the new password does not open the repository (%v); nothing was changed, and key %s may be removed", err, newKey)
 	}
 
 	now := s.now()
 	code := creds.NewEnrollmentCode()
 	expires := now.Add(EnrollmentTTL)
-	res.NewKey = newKey
+	detail := map[string]any{"new_key": newKey, "old_key": oldKey, "agent_certificate": "unpinned", "message": message}
+	if requestedBy != a.Name {
+		detail["requested_by"] = requestedBy
+	}
 	err = s.st.InTx(ctx, func(q *store.Q) error {
 		c, err := q.GetCredentials(ctx, fqdn)
 		if err != nil {
@@ -353,30 +430,37 @@ func (s *Server) RotateHost(ctx context.Context, a Actor, fqdn string, in Rotate
 			return err
 		}
 		res.CredentialsVersion = c.Version
+		detail["credentials_version"] = c.Version
 		if err := q.StartRotation(ctx, fqdn, newKey, oldKey); err != nil {
 			return err
 		}
-		if err := q.RevokeAgent(ctx, fqdn, "revoked:"+hex.EncodeToString(creds.Random(16))); err != nil {
+		if err := q.PasswordRotated(ctx, fqdn); err != nil {
 			return err
+		}
+		if err := q.Audit(ctx, store.AuditEntry{Actor: a.Name, Source: a.Source, Action: "host.rotated", FQDN: fqdn, Detail: detail}); err != nil {
+			return err
+		}
+		if !issue {
+			return nil
 		}
 		if err := q.CreateEnrollmentCode(ctx, newID(), fqdn, creds.HashToken(creds.NormaliseCode(code)), now, expires, a.Name); err != nil {
-			return err
-		}
-		if err := q.Audit(ctx, store.AuditEntry{Actor: a.Name, Source: a.Source, Action: "host.rotated", FQDN: fqdn,
-			Detail: map[string]any{"credentials_version": c.Version, "new_key": newKey, "old_key": oldKey, "agent_certificate": "unpinned", "message": in.Message}}); err != nil {
 			return err
 		}
 		return q.Audit(ctx, store.AuditEntry{Actor: a.Name, Source: a.Source, Action: "enrollment.code_issued", FQDN: fqdn, Detail: map[string]any{"expires_at": expires}})
 	})
 	if err != nil {
-		return RotateResult{}, fmt.Errorf("storing the new password (key %s was added to the repository and may be removed): %w", newKey, err)
+		return fmt.Errorf("storing the new password (key %s was added to the repository and may be removed): %w", newKey, err)
 	}
-	res.Enrollment = s.enrollment(fqdn, code, expires)
+	res.Pending, res.NewKey = false, newKey
+	if issue {
+		e := s.enrollment(fqdn, code, expires)
+		res.Enrollment = &e
+	}
 
 	// The old key goes, with the new password: restic refuses to remove the key that opened the repository.
 	var warnings []string
 	if err := s.removeOldKey(ctx, a, next, fqdn, oldKey); err != nil {
-		warnings = append(warnings, fmt.Sprintf("the old password still opens the repository: key %s could not be removed (%v); run the rotation again", oldKey, err))
+		warnings = append(warnings, fmt.Sprintf("the old password still opens the repository: key %s could not be removed (%v); Holdfast removes it by itself", oldKey, err))
 	} else {
 		res.RemovedKeys = append(res.RemovedKeys, oldKey)
 	}
@@ -387,7 +471,60 @@ func (s *Server) RotateHost(ctx context.Context, a Actor, fqdn string, in Rotate
 		res.Escrowed = h2.Escrow.Current
 	}
 	res.Warning = strings.Join(warnings, "; ")
-	return res, nil
+	return nil
+}
+
+// rotationDue finishes, by itself, what a rotation left (decision 061): the new password of a host whose certificate
+// was revoked while a forget or prune ran, or whose password step failed; and an old key that could not be removed.
+// Each is tried in the background, never while a forget or prune runs on the host, and again after rotationRetry.
+func (s *Server) rotationDue(ctx context.Context) {
+	if !s.isLeader() || s.set.IsVault() {
+		return
+	}
+	hosts, err := s.st.Q().ListHosts(ctx)
+	if err != nil {
+		return
+	}
+	now := s.now()
+	for _, h := range hosts {
+		if h.State == "retired" || (h.Rotation == nil && h.RepoKeyRetiring == "") || !s.op.rotationDue(h.FQDN, now) ||
+			(h.Rotation != nil && h.Rotation.TriedAt != nil && now.Sub(*h.Rotation.TriedAt) < rotationRetry) {
+			continue
+		}
+		if !s.maintBusy.acquire(h.FQDN) {
+			continue // the run's end lets the next pass try
+		}
+		s.op.rotationTried(h.FQDN, now)
+		go func(h store.Host) {
+			defer s.maintBusy.release(h.FQDN)
+			ctx, cancel := context.WithTimeout(s.background(), rotationTimeout)
+			defer cancel()
+			if h.Rotation == nil {
+				r, cleanup, err := s.maintRunner(ctx, h.FQDN)
+				if err == nil {
+					r.RetryLock = rotateLockWait
+					err = s.removeOldKey(ctx, systemActor, r, h.FQDN, h.RepoKeyRetiring)
+					cleanup()
+				}
+				if err != nil {
+					s.log.Warn("removing a rotated-out key failed; it is tried again", "host", h.FQDN, "key", h.RepoKeyRetiring, "err", err)
+				}
+				return
+			}
+			res := RotateResult{RemovedKeys: []string{}}
+			err := s.rotatePassword(ctx, systemActor, h.FQDN, h.Rotation.RequestedBy, h.Rotation.Message, false, &res)
+			failure := ""
+			if err != nil {
+				failure = err.Error()
+				s.log.Warn("setting a rotated host's new password failed; it is tried again", "host", h.FQDN, "err", err)
+				if rerr := s.st.Q().RotationTried(context.Background(), h.FQDN, s.now(), failure); rerr != nil {
+					s.log.Error("recording a rotation's try", "host", h.FQDN, "err", rerr)
+				}
+				return
+			}
+			s.log.Info("a rotated host has its new password", "host", h.FQDN, "key", res.NewKey, "warning", res.Warning)
+		}(h)
+	}
 }
 
 // removeOldKey removes a rotated-out key from the repository, unless it is gone already, and records that.

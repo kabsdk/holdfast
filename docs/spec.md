@@ -348,7 +348,8 @@ retention. See [decision 013](decisions/013-no-rollback.md).
     compromised server or admin login is then not root on every agent (decision 030).
 - The API comes first. The UI and the CLI are thin clients of the HTTP API, and all logic, validation and
   checks live behind it (decision 028).
-- Every action is recorded in the host's history and in the audit log.
+- Every action is recorded in the host's history and in the audit log. Run retention now, Prune now and Delete now
+  start only once their audit entry is written, in the transaction that records the run (decision 061).
 
 ### 3.4 Retention safety
 
@@ -361,10 +362,13 @@ would keep.
 1. takes each job's retention policies that were in force during the last 7 days, from the revisions;
 2. asks restic what each one keeps: `restic forget --dry-run --json --tag job=<id> --group-by host`, with
    the policy's flags (decision 030);
-3. keeps the union, and forgets the rest by exact snapshot ID. It forgets only snapshots its agents
+3. keeps the union; the rest is what it forgets, by exact snapshot ID. It forgets only snapshots its agents
    reported; a snapshot Holdfast did not make is left alone (decision 032);
-4. runs a structural `restic check`, then `restic prune`. A failed check blocks the prune; the run is
-   recorded as failed and raises `HoldfastRetentionFailing`.
+4. before it forgets anything, tests the host's storage contract (§2.3), as the daily storage test does, and runs a
+   structural `restic check` (decision 061). A failed storage check, a test that cannot finish, or a failed
+   `restic check` stops the run: nothing is forgotten or pruned, the run is recorded as failed and audited
+   (`repository.prune_blocked`), and it raises `HoldfastRetentionFailing`. There is no override;
+5. forgets, then runs `restic prune`.
 
 - It runs in the middle of the host's longest quiet stretch, so it rarely meets a backup, and it waits for
   a backup's lock rather than failing. It removes stale locks first (decision 059). A run missed while the server
@@ -390,8 +394,10 @@ retention again: by default the newest one in force during the last 7 days that 
 is a normal save, with the normal checks.
 
 **Prune now** lets an admin skip the 7-day wait. It forgets what the job's *current* policy drops, ignoring
-the union, then checks and prunes.
+the union, after the same storage test and check as the daily run, then prunes.
 - Only admins can use it.
+- **It always says why** (decision 061): the UI's button stays off until a reason is typed, the API refuses one without
+  a `message`, and the CLI one without `--reason` (`-m`).
 - It needs a confirmation page that shows:
   - how many snapshots will be deleted and how many kept;
   - the date range;
@@ -410,7 +416,8 @@ the union, then checks and prunes.
   and the CLI one without `--reason` (`-m`). The reason goes into the audit log and the agent's history, and shows on
   the pending deletion.
 - It becomes a pending deletion for 7 days, which can be cancelled (`--cancel`). **Delete now** (`--now
-  --confirm <short name>`) skips the wait, with the same confirmation as Prune now.
+  --confirm <short name>`) skips the wait, with the same confirmation as Prune now. It prunes nothing, so the storage
+  test and the check do not hold it (decision 061).
 - With off-site copies, the UI deletes in primary (site A), off-site (site B), or both. Deleting in primary never
   deletes the off-site copy (decision 041): the copy is marked **Deleted in primary**. Both is two deletions, one in
   each site, each pending and cancelled on its own. Off-site, the CLI is `holdfast --offsite snapshot delete <agent>
@@ -489,13 +496,21 @@ For a repository damaged or emptied behind Holdfast's back (decision 032), or af
 
 ### 3.5a A compromised host
 
-`holdfast agent rotate <agent>` (`config.storage`) does, in this order:
-1. adds a new restic password to the repository, and checks that it opens it;
-2. stores it, unpins the agent's certificate (the host waits for a new enrollment, which makes it a new key) and
-   issues a new enrollment code;
-3. removes the old password's key from the repository. If that fails, the host shows the `rotation`
-   error, and the next rotation removes it first;
-4. writes the escrow file again.
+`holdfast agent rotate <agent>` (`config.storage`) does, in this order (decision 061):
+1. at once, whatever else runs, revokes the agent's certificate and the host's open enrollment codes, audited as
+   `agent.revoked`. The host waits for a new enrollment, which makes it a new key. Every new request with the old
+   certificate is refused, on connections already open too; an upload already under way finishes, and so does a
+   forget or prune that has started;
+2. adds a new restic password to the repository, checks that it opens it, and stores it;
+3. removes the old password's key from the repository. If that fails, the host shows the `rotation` error, and the
+   server removes it by itself;
+4. writes the escrow file again, and issues a new enrollment code.
+
+Steps 2 to 4 need the repository to themselves. While a forget or prune holds it, or when step 2 fails, the host stays
+cut off and shows `rotation`, and the server does them by itself: at the next maintenance pass once the repository is
+free, and 15 minutes after a failed try, without an enrollment code. Until the new password is stored, `holdfast agent
+enroll-code` and enrollment are refused, so the host never gets the old password again; then `enroll-code` gives the
+code. The rotation's answer says which: `pending`, with a few words in `warning` and restic's own in `error`.
 
 The new password is stored before the old key goes, so the server always has a password that opens the
 repository. The host has no S3 key to replace (decision 041). The runbook,
@@ -1079,10 +1094,11 @@ opens it. The problems are:
   repository from the bucket after the report, did not find: decision 045), `offsite_copy` (the last copy to the
   off-site bucket failed) and `offsite_lag` (a job's newest copy is behind by more than twice its longest gap), with
   an off-site bucket only, `storage`, `disappeared`, `foreign_keys`,
-  `rotation` (an old password still opens the repository), and `decommission` when a due decommission could not
-  delete;
+  `rotation` (an old password still opens the repository, or a rotation's new password could not be set), and
+  `decommission` when a due decommission could not delete;
 - warnings: `incomplete`, `offline`, `drift`, `restic`, `not_made_by_holdfast`, `catalogue`, `retention`,
-  `removing`, `enroll` (waiting to enroll again), `escrow` (no recipient, or the write failed), `size`,
+  `removing`, `enroll` (waiting to enroll again), `rotation` while a rotation's new password waits for the repository,
+  `escrow` (no recipient, or the write failed), `size`,
   `agent_too_old` (§2.4), `decommission` while one waits, `rollback` while one runs (§3.5b), `ahead` (the
   agent runs a change a restored server lost, §2.3), `postgresql` (a PostgreSQL connection's last test failed, §4.6)
   and `P001` (a connection's server is newer than the agent's pg_dump, so no job can use it).

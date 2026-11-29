@@ -139,6 +139,17 @@ func TestRetentionMatchesRestic(t *testing.T) {
 	if p := e.pending(fqdn); len(p.Pending) != 0 || !slices.Equal(p.Forget, wantForgotten) {
 		t.Fatalf("pending: %d pending, %d to forget, want 0 and %d", len(p.Pending), len(p.Forget), len(wantForgotten))
 	}
+	// With versioning suspended, what a prune deletes could not be brought back: the run's storage test fails, and
+	// nothing is forgotten (decision 061).
+	mc(t, "version", "suspend", "hf/"+e.bucket)
+	if r := e.run("retention", "run", fqdn); r.Status != "failed" || len(r.Forgotten) != 0 || r.Pruned || !strings.Contains(r.Error, "B008") {
+		t.Fatalf("a run while versioning is suspended: %+v", r)
+	}
+	if got, err := r.Snapshots(ctx, "job=data"); err != nil || len(got) != len(made)+1 {
+		t.Fatalf("snapshots after the blocked run: %d, want all %d (%v)", len(got), len(made)+1, err)
+	}
+	mc(t, "version", "enable", "hf/"+e.bucket)
+
 	run := e.run("retention", "run", fqdn)
 	if run.Status != "success" || !slices.Equal(run.Forgotten, wantForgotten) || !run.Pruned || run.Freed == "" {
 		t.Fatalf("the daily run: %+v", run)
@@ -179,8 +190,8 @@ func TestRetentionMatchesRestic(t *testing.T) {
 		GoneBy *time.Time `json:"really_gone_by"`
 	}
 	must(t, json.Unmarshal(e.cli("prunes", fqdn), &prunes))
-	if len(prunes) != 1 || prunes[0].Kind != "run_now" || !prunes[0].Pruned || prunes[0].GoneBy == nil {
-		t.Fatalf("the list of prunes: %+v", prunes)
+	if len(prunes) != 2 || prunes[0].Kind != "run_now" || !prunes[0].Pruned || prunes[0].GoneBy == nil || prunes[1].Pruned {
+		t.Fatalf("the list of prunes, newest first: the run that pruned, and the one the storage test stopped: %+v", prunes)
 	}
 	if m := metrics(t, e.url+"/metrics"); m[`holdfast_retention_last_run_failed{host="ret01.example.com"}`] != 0 ||
 		m[`holdfast_retention_last_success_timestamp_seconds{host="ret01.example.com"}`] == 0 {
@@ -320,8 +331,11 @@ func TestRetentionCutWaitsSevenDays(t *testing.T) {
 	if pre.Confirm != "cut01" || pre.Count == 0 || len(pre.Commands) != 3 || !strings.Contains(pre.Commands[0], "forget -- ") || slices.Contains(preIDs, manual) {
 		t.Fatalf("the Prune now preview: %+v", pre)
 	}
-	if out, err := e.cliErr("prune-now", fqdn, "--confirm", "cut"); err == nil {
+	if out, err := e.cliErr("prune-now", fqdn, "--confirm", "cut", "-m", "disk full"); err == nil {
 		t.Fatalf("Prune now with the wrong name: %s", out)
+	}
+	if out, err := e.cliErr("prune-now", fqdn, "--confirm", "cut01"); err == nil || !strings.Contains(string(out), "needs a reason") {
+		t.Fatalf("Prune now without a reason (decision 061): %v %s", err, out)
 	}
 	if run := e.run("prune-now", fqdn, "--confirm", "cut01", "-m", "disk full"); run.Status != "success" || !slices.Equal(run.Forgotten, preIDs) || !run.Pruned {
 		t.Fatalf("Prune now: %+v, preview %v", run, preIDs)

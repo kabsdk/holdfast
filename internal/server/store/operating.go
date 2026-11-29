@@ -33,6 +33,16 @@ type Decommission struct {
 	GoneAt *time.Time `json:"really_gone_at,omitempty"`
 }
 
+// Rotation is a rotation whose agent certificate is revoked and whose new repository password is not set yet
+// (decision 061). The server sets it by itself.
+type Rotation struct {
+	RequestedAt time.Time  `json:"requested_at"`
+	RequestedBy string     `json:"requested_by"`
+	Message     string     `json:"-"` // the reason, for the audit entry of the second step
+	TriedAt     *time.Time `json:"tried_at,omitempty"`
+	Error       string     `json:"error,omitempty"` // the last try's failure
+}
+
 // RecordEscrow keeps the outcome of writing a host's escrow file: the version written, or the failure.
 func (q *Q) RecordEscrow(ctx context.Context, fqdn string, version int, now time.Time, failure string) error {
 	if failure != "" {
@@ -115,6 +125,34 @@ func (q *Q) FinishRotation(ctx context.Context, fqdn, oldKey string) error {
 	return err
 }
 
+// RequestRotation records that a host's certificate was revoked for a rotation whose new password is still to be set
+// (decision 061). A rotation asked for again keeps the first time, takes the newest person and reason, and is tried
+// again at once.
+func (q *Q) RequestRotation(ctx context.Context, fqdn, by, message string, now time.Time) error {
+	_, err := q.db.Exec(ctx, `UPDATE hosts SET rotation_requested_at = COALESCE(rotation_requested_at, $4),
+		rotation_requested_by = $2, rotation_message = $3, rotation_tried_at = NULL, rotation_error = '' WHERE fqdn = $1`, fqdn, by, message, now)
+	return err
+}
+
+// RotationTried records a try at the rest of a rotation, and why it failed; "" when it did not.
+func (q *Q) RotationTried(ctx context.Context, fqdn string, now time.Time, failure string) error {
+	_, err := q.db.Exec(ctx, `UPDATE hosts SET rotation_tried_at = $2, rotation_error = $3 WHERE fqdn = $1`, fqdn, now, failure)
+	return err
+}
+
+// PasswordRotated records that a rotation's new password is set. It runs in the transaction that stores the password.
+func (q *Q) PasswordRotated(ctx context.Context, fqdn string) error {
+	_, err := q.db.Exec(ctx, `UPDATE hosts SET rotation_requested_at = NULL, rotation_requested_by = '', rotation_message = '',
+		rotation_tried_at = NULL, rotation_error = '' WHERE fqdn = $1`, fqdn)
+	return err
+}
+
+// RevokeEnrollmentCodes revokes a host's open enrollment codes.
+func (q *Q) RevokeEnrollmentCodes(ctx context.Context, fqdn string, now time.Time) error {
+	_, err := q.db.Exec(ctx, `UPDATE enrollment_codes SET revoked_at = $2 WHERE fqdn = $1 AND used_at IS NULL AND revoked_at IS NULL`, fqdn, now)
+	return err
+}
+
 // RevokeAgent unpins an enrolled agent's certificate: the host waits for a new enrollment, and only enrolled hosts'
 // certificates work. replacement is stored instead of the certificate's sha256, and matches no certificate.
 func (q *Q) RevokeAgent(ctx context.Context, fqdn, replacement string) error {
@@ -160,7 +198,8 @@ func (q *Q) MarkDecommissioned(ctx context.Context, fqdn string, now time.Time, 
 	if _, err := q.db.Exec(ctx, `UPDATE hosts SET decommissioned_at = $2, decommissioned_objects = $3, decommission_tried_at = $2,
 		decommission_error = '', escrowed_version = NULL, escrowed_at = NULL, escrow_error = '', size_at = NULL, size_error = '',
 		size_current_bytes = 0, size_noncurrent_bytes = 0, size_objects = 0, prune_needed = false, repo_key_retiring = '',
-		repo_keys_known = '{}', repo_keys_foreign = '{}'
+		repo_keys_known = '{}', repo_keys_foreign = '{}', rotation_requested_at = NULL, rotation_requested_by = '',
+		rotation_message = '', rotation_tried_at = NULL, rotation_error = ''
 		WHERE fqdn = $1`, fqdn, now, objects); err != nil {
 		return err
 	}

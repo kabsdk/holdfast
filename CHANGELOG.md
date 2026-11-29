@@ -50,6 +50,14 @@ replaces it under the same name and tag, `v0.1-dev`, and installs as an upgrade 
   always with a reason, in primary, off-site or both; Prune now; rolling a repository back from S3 versions, picking
   what was deleted or overwritten to bring back, while the gateway holds the agent's writes; restoring onto another
   host.
+- **Holdfast enforces what it already promised** (decision 061). A run that prunes (the daily run, Run retention now,
+  Prune now) first tests the storage as at enrollment and runs `restic check`; if the bucket no longer keeps old
+  versions, a test cannot finish, or the check fails, nothing is forgotten or pruned. Run retention now, Prune now and
+  Delete now start only once their audit entry is written, and Prune now needs a reason (`--reason`, `-m`).
+  `holdfast agent rotate` revokes the agent's certificate first, at once, even while a prune runs; the server then
+  sets the new password by itself when it cannot at once, and removes an old key a rotation left, and no enrollment
+  code is issued before the new password is stored. The compromised-host runbook says how forged snapshots can make
+  the daily run forget real ones, and what to do.
 - **A check that did not pass is retried** (decision 060), after the first backup at least an hour later
   (`check_retry_after`), on the same part of the data: a lock still held up to 3 times, 1, 2 and 4 hours apart, an
   error once, a timeout or a killed restic not at all. A retry does not move the daily check. Every check reads the
