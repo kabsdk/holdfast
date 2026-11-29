@@ -80,15 +80,8 @@ func (s *Server) RollbackPreviewFor(ctx context.Context, fqdn string, to time.Ti
 	if err != nil {
 		return RollbackPreview{}, err
 	}
-	p.plan = storage.PlanRollback(storage.Prefix(fqdn)+"/", versions, to)
-	// Back past a rotation, keys/ stays as it is: then, only the old password's key was there, which the server no
-	// longer has, and which a compromised host knows. A rotation adds a password to the same master key, so the data
-	// of then opens with today's (decision 061).
-	if p.LastRotation != nil && to.Before(*p.LastRotation) {
-		isKey := func(st storage.RollbackStep) bool { return st.Kind == "keys" }
-		p.plan.BringBack = slices.DeleteFunc(p.plan.BringBack, isKey)
-		p.plan.SetAside = slices.DeleteFunc(p.plan.SetAside, isKey)
-		p.KeysKept = true
+	if p.plan, p.KeysKept, err = s.planRollback(ctx, fqdn, versions, to); err != nil {
+		return RollbackPreview{}, err
 	}
 	for _, st := range p.plan.BringBack {
 		p.BringBack[st.Kind]++
@@ -117,6 +110,26 @@ func (s *Server) RollbackPreviewFor(ctx context.Context, fqdn string, to time.Ti
 		}
 	}
 	return p, nil
+}
+
+// planRollback works out a rollback of fqdn's prefix to to from its versions. Back past the host's last password
+// rotation, keys/ stays as it is, and keysKept says so (decision 061): then, only the old password's key was there,
+// which the server no longer has and a compromised host knows. A rotation adds a password to the same master key, so
+// the data of then opens with today's. The preview and the run both plan with it, each with the rotation as it is
+// then: one may come between them.
+func (s *Server) planRollback(ctx context.Context, fqdn string, versions []storage.ObjectVersion, to time.Time) (plan storage.RollbackPlan, keysKept bool, err error) {
+	plan = storage.PlanRollback(storage.Prefix(fqdn)+"/", versions, to)
+	last, err := s.lastRotation(ctx, fqdn)
+	if err != nil {
+		return plan, false, fmt.Errorf("when the password was last rotated: %w", err)
+	}
+	if last == nil || !to.Before(*last) {
+		return plan, false, nil
+	}
+	isKey := func(st storage.RollbackStep) bool { return st.Kind == "keys" }
+	plan.BringBack = slices.DeleteFunc(plan.BringBack, isKey)
+	plan.SetAside = slices.DeleteFunc(plan.SetAside, isKey)
+	return plan, true, nil
 }
 
 // RollbackInput confirms a rollback.
@@ -221,7 +234,11 @@ func (s *Server) runRollback(r store.Rollback, pause bool) {
 		finish(err)
 		return
 	}
-	plan := storage.PlanRollback(storage.Prefix(r.FQDN)+"/", versions, r.To)
+	plan, _, err := s.planRollback(ctx, r.FQDN, versions, r.To)
+	if err != nil {
+		finish(err)
+		return
+	}
 	r.SnapshotsBack, r.SnapshotsSetAside = storage.SnapshotIDs(plan.BringBack), storage.SnapshotIDs(plan.SetAside)
 	// Snapshots set aside get tombstones marked deleted by Holdfast, not "disappeared" (decision 032).
 	if err := q.MarkDeleting(ctx, r.FQDN, r.SnapshotsSetAside); err != nil {

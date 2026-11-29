@@ -204,9 +204,19 @@ func (s *Server) rollbackWindow(ctx context.Context, fqdn string) (store.Host, r
 	if b.days > 0 {
 		b.oldest = s.now().AddDate(0, 0, -b.days).UTC()
 	}
-	if last, err := s.st.Q().ListAuditFiltered(ctx, store.AuditFilter{FQDN: fqdn, Action: "host.rotated", Limit: 1}); err == nil && len(last) > 0 {
-		at := last[0].At
-		b.lastRotation = &at
+	if b.lastRotation, err = s.lastRotation(ctx, fqdn); err != nil {
+		return store.Host{}, rollbackBounds{}, err
 	}
 	return h, b, nil
+}
+
+// lastRotation is when the host's repository password was last rotated: the newest host.rotated in the audit log, nil
+// if never.
+func (s *Server) lastRotation(ctx context.Context, fqdn string) (*time.Time, error) {
+	last, err := s.st.Q().ListAuditFiltered(ctx, store.AuditFilter{FQDN: fqdn, Action: "host.rotated", Limit: 1})
+	if err != nil || len(last) == 0 {
+		return nil, err
+	}
+	at := last[0].At
+	return &at, nil
 }

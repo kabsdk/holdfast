@@ -448,7 +448,8 @@ func waitFor(t *testing.T, what string, ok func() bool) {
 
 // After a compromise, the host is cut off first and rolled back after: a rollback to a time before the rotation brings
 // back what a forged snapshot made the daily run forget, and leaves keys/ as it is, so the old password's key does not
-// come back and today's password still opens the repository.
+// come back and today's password still opens the repository. The run plans again with the rotation as it is when it
+// starts, so a rotation between the preview and the run is kept too.
 func TestRollbackPastARotation(t *testing.T) {
 	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
 	b := &storage.MemBucket{}
@@ -469,20 +470,40 @@ func TestRollbackPastARotation(t *testing.T) {
 		p + "keys/new":           {{Key: p + "keys/new", VersionID: "n1", LastModified: day(1)}},
 		p + "snapshots/" + snapA: {{Key: p + "snapshots/" + snapA, VersionID: "a1", LastModified: day(9)}, {Key: p + "snapshots/" + snapA, VersionID: "a2", LastModified: day(5), IsDeleteMarker: true}},
 	}
+
+	// Before the rotation is on record, keys/ would be rolled back with the rest.
+	pre, err := s.RollbackPreviewFor(ctx, fqdn, day(6))
+	if err != nil || pre.Refused != "" || pre.KeysKept || pre.BringBack["keys"] != 1 || pre.SetAside["keys"] != 1 {
+		t.Fatalf("a rollback with no rotation since: %+v %v", pre, err)
+	}
+	// The rotation lands between the preview and the run.
 	if _, err := s.st.Pool().Exec(ctx, `INSERT INTO audit_log (at, actor, source, action, fqdn) VALUES ($1, 'local:root', 'cli', 'host.rotated', $2)`, day(1), fqdn); err != nil {
 		t.Fatal(err)
 	}
-
-	pre, err := s.RollbackPreviewFor(ctx, fqdn, day(6))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if pre.Refused != "" || !pre.KeysKept || !slices.Equal(pre.SnapshotsBack, []string{snapA}) || pre.BringBack["keys"] != 0 || pre.SetAside["keys"] != 0 {
-		t.Fatalf("a rollback past the rotation: %+v", pre)
+	pre, err = s.RollbackPreviewFor(ctx, fqdn, day(6))
+	if err != nil || pre.Refused != "" || !pre.KeysKept || !slices.Equal(pre.SnapshotsBack, []string{snapA}) || pre.BringBack["keys"] != 0 || pre.SetAside["keys"] != 0 {
+		t.Fatalf("a rollback past the rotation: %+v %v", pre, err)
 	}
 	if pts, err := s.RollbackPointsFor(ctx, fqdn); err != nil || !pts.Oldest.Equal(day(30)) {
 		t.Fatalf("the rotation no longer bounds how far back: %+v %v", pts, err)
 	}
+
+	// The run does what the preview says: the snapshot comes back, and keys/ is not touched.
+	r, err := s.Rollback(ctx, root, fqdn, RollbackInput{To: day(6), Confirm: fqdn, Message: "INC-1: forged snapshots"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the rollback", func() bool {
+		list, _ := s.st.Q().ListRollbacks(ctx, fqdn, 5)
+		return len(list) > 0 && list[0].ID == r.ID && list[0].Status != "running"
+	})
+	if list, _ := s.st.Q().ListRollbacks(ctx, fqdn, 5); list[0].Status != "success" || list[0].BroughtBack != 1 || list[0].SetAside != 0 {
+		t.Fatalf("the rollback: %+v", list[0])
+	}
+	if !slices.Equal(b.Copies, []string{p + "snapshots/" + snapA + "@a1"}) || len(b.Markers) != 0 {
+		t.Fatalf("what the rollback did: copies %v, markers %v; keys/ must stay as it is", b.Copies, b.Markers)
+	}
+
 	// After the rotation, keys/ is rolled back as everything else.
 	after, err := s.RollbackPreviewFor(ctx, fqdn, now.Add(-time.Hour))
 	if err != nil || after.Refused != "" || after.KeysKept {
