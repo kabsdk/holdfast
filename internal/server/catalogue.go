@@ -389,10 +389,12 @@ func (s *Server) Files(ctx context.Context, fqdn, id, dir string, pageNo int) (F
 }
 
 // ChangesView is what changed between two snapshots: counts, and the changed paths a page at a time. It
-// never shows contents (spec §5.3).
+// never shows contents (spec §5.3). The counts are always of every change; with Only, the paths, Total and the pages
+// are of those kinds only.
 type ChangesView struct {
 	Snapshot string           `json:"snapshot"`
 	Against  string           `json:"against"`
+	Only     []string         `json:"only,omitempty"`
 	Added    int              `json:"added"`
 	Removed  int              `json:"removed"`
 	Content  int              `json:"content_changed"`
@@ -405,8 +407,40 @@ type ChangesView struct {
 	Pages    int              `json:"pages"`
 }
 
-// Changes compares a snapshot with an older one: by default the previous snapshot of the same job.
-func (s *Server) Changes(ctx context.Context, fqdn, id, against string, pageNo int) (ChangesView, error) {
+// changeKinds are the kinds of change restic diff marks, by the names the counts of ChangesView, ?only= and --only
+// give them.
+var changeKinds = map[string]string{"added": "+", "removed": "-", "content_changed": "M", "metadata_changed": "U", "type_changed": "T"}
+
+// changeOnly reads ?only=: kinds of change, comma-separated or repeated, as the marks restic diff gives them. None is
+// every change.
+func changeOnly(vals []string) (names []string, marks map[string]bool, err error) {
+	marks = map[string]bool{}
+	for _, v := range vals {
+		for _, w := range strings.Split(v, ",") {
+			w = strings.TrimSpace(w)
+			if w == "" {
+				continue
+			}
+			m, ok := changeKinds[w]
+			if !ok {
+				return nil, nil, &ValidationError{config.Problems{{Path: "only", Message: fmt.Sprintf("%q is not a kind of change: give added, removed, content_changed, metadata_changed or type_changed", w)}}}
+			}
+			if !marks[m] {
+				marks[m] = true
+				names = append(names, w)
+			}
+		}
+	}
+	return names, marks, nil
+}
+
+// Changes compares a snapshot with an older one: by default the previous snapshot of the same job. only, when given,
+// keeps the changes of those kinds (changeOnly).
+func (s *Server) Changes(ctx context.Context, fqdn, id, against string, only []string, pageNo int) (ChangesView, error) {
+	names, marks, err := changeOnly(only)
+	if err != nil {
+		return ChangesView{}, err
+	}
 	sn, err := s.snapshot(ctx, fqdn, id)
 	if err != nil {
 		return ChangesView{}, err
@@ -437,8 +471,12 @@ func (s *Server) Changes(ctx context.Context, fqdn, id, against string, pageNo i
 	if err != nil {
 		return ChangesView{}, err
 	}
-	v := ChangesView{Snapshot: sn.ID, Against: older.ID, Stats: stats, Total: len(changes)}
+	v := ChangesView{Snapshot: sn.ID, Against: older.ID, Only: names, Stats: stats}
+	kept := changes[:0:0]
 	for _, c := range changes {
+		if len(marks) == 0 || marks[c.Modifier] {
+			kept = append(kept, c)
+		}
 		switch c.Modifier {
 		case "+":
 			v.Added++
@@ -452,7 +490,8 @@ func (s *Server) Changes(ctx context.Context, fqdn, id, against string, pageNo i
 			v.Type++
 		}
 	}
-	v.Changes, v.Page, v.Pages = page(changes, pageNo)
+	v.Total = len(kept)
+	v.Changes, v.Page, v.Pages = page(kept, pageNo)
 	return v, nil
 }
 
@@ -463,15 +502,27 @@ type FoundIn struct {
 	Time     time.Time     `json:"time"`
 	JobID    string        `json:"job_id,omitempty"`
 	Matches  []restic.Node `json:"matches"`
+	// With only=added or removed: the change, and the snapshot of the job before this one it is against. A match
+	// removed is as it was in that snapshot, the last that held it.
+	Change         string     `json:"change,omitempty"`
+	Against        string     `json:"against,omitempty"`
+	AgainstShortID string     `json:"against_short_id,omitempty"`
+	AgainstTime    *time.Time `json:"against_time,omitempty"`
+	// With only=added, a match in the job's oldest snapshot, which nothing is before: its first backup, or, when
+	// older snapshots of the job are gone, the oldest kept, so it was added then or before.
+	FirstBackup bool `json:"first_backup,omitempty"`
+	OlderGone   bool `json:"older_gone,omitempty"`
 }
 
 // FindInput is what a find looks for: a name or a pattern, in one snapshot or all, with restic find's options.
 // Oldest and Newest are days, YYYY-MM-DD, in Zone (the server's when empty): files modified from the start of Oldest
-// to the end of Newest.
+// to the end of Newest. Only, added or removed, shows where the matches were added or removed instead of every
+// snapshot that holds them (changedIn).
 type FindInput struct {
 	Pattern, Snapshot    string
 	IgnoreCase           bool
 	Oldest, Newest, Zone string
+	Only                 string
 }
 
 // findOptions checks a find's options and turns them into restic's: a day that is not one, a day after today, or an
@@ -526,6 +577,14 @@ func (s *Server) Find(ctx context.Context, fqdn string, in FindInput) ([]FoundIn
 	if err != nil {
 		return nil, err
 	}
+	switch {
+	case in.Only != "" && in.Only != "added" && in.Only != "removed":
+		return nil, &ValidationError{config.Problems{{Path: "only", Message: fmt.Sprintf("%q is not added or removed", in.Only)}}}
+	case in.Only != "" && snapshot != "":
+		return nil, &ValidationError{config.Problems{{Path: "only", Message: "added or removed compares each snapshot of a job with the one before it, so it looks in all of them, not in one"}}}
+	case in.Only != "" && (in.Oldest != "" || in.Newest != ""):
+		return nil, &ValidationError{config.Problems{{Path: "only", Message: "added or removed compares whole snapshots, so it takes no From or To"}}}
+	}
 	if _, err := s.st.Q().GetHost(ctx, fqdn); err != nil {
 		return nil, fmt.Errorf("host %s: %w", fqdn, err)
 	}
@@ -551,7 +610,8 @@ func (s *Server) Find(ctx context.Context, fqdn string, in FindInput) ([]FoundIn
 	if err != nil {
 		return nil, err
 	}
-	list, err := s.st.Q().ListSnapshots(ctx, fqdn, store.SnapshotFilter{})
+	// The gone ones too, for added or removed: they say whether a job's oldest snapshot is its first.
+	list, err := s.st.Q().ListSnapshots(ctx, fqdn, store.SnapshotFilter{WithGone: in.Only != ""})
 	if err != nil {
 		return nil, err
 	}
@@ -567,7 +627,81 @@ func (s *Server) Find(ctx context.Context, fqdn string, in FindInput) ([]FoundIn
 		}
 		out = append(out, FoundIn{Snapshot: f.Snapshot, ShortID: sn.ShortID, Time: sn.Time, JobID: sn.JobID, Matches: f.Matches})
 	}
+	if in.Only != "" {
+		return changedIn(out, list, in.Only), nil
+	}
 	return out, nil
+}
+
+// changedIn turns a find's matches into where they were added or removed (spec §5.2): each snapshot of a job against
+// the one before it that the repository still holds, by path. A match in a job's oldest snapshot counts as added
+// there, marked FirstBackup, or OlderGone when older snapshots of the job are gone. Snapshots of no job, and ones the
+// catalogue has not read yet, are left out. Newest first.
+func changedIn(found []FoundIn, snaps []store.Snapshot, only string) []FoundIn {
+	matches := map[string][]restic.Node{}
+	for _, f := range found {
+		matches[f.Snapshot] = f.Matches
+	}
+	jobs := map[string][]store.Snapshot{}
+	firstSeen := map[string]time.Time{} // each job's oldest snapshot, gone ones included
+	for _, sn := range snaps {
+		if sn.JobID == "" {
+			continue
+		}
+		if t, ok := firstSeen[sn.JobID]; !ok || sn.Time.Before(t) {
+			firstSeen[sn.JobID] = sn.Time
+		}
+		if sn.GoneAt == nil {
+			jobs[sn.JobID] = append(jobs[sn.JobID], sn)
+		}
+	}
+	without := func(a, b []restic.Node) []restic.Node { // what a holds and b does not
+		in := map[string]bool{}
+		for _, n := range b {
+			in[n.Path] = true
+		}
+		var out []restic.Node
+		for _, n := range a {
+			if !in[n.Path] {
+				out = append(out, n)
+			}
+		}
+		return out
+	}
+	out := []FoundIn{}
+	for _, list := range jobs {
+		sort.Slice(list, func(i, j int) bool {
+			if !list[i].Time.Equal(list[j].Time) {
+				return list[i].Time.Before(list[j].Time)
+			}
+			return list[i].ID < list[j].ID
+		})
+		if first := list[0]; only == "added" && len(matches[first.ID]) > 0 {
+			gone := firstSeen[first.JobID].Before(first.Time)
+			out = append(out, FoundIn{Snapshot: first.ID, ShortID: first.ShortID, Time: first.Time, JobID: first.JobID, Change: only,
+				Matches: matches[first.ID], FirstBackup: !gone, OlderGone: gone})
+		}
+		for i := 1; i < len(list); i++ {
+			before, sn := list[i-1], list[i]
+			got := without(matches[sn.ID], matches[before.ID])
+			if only == "removed" {
+				got = without(matches[before.ID], matches[sn.ID])
+			}
+			if len(got) == 0 {
+				continue
+			}
+			t := before.Time
+			out = append(out, FoundIn{Snapshot: sn.ID, ShortID: sn.ShortID, Time: sn.Time, JobID: sn.JobID, Change: only, Matches: got,
+				Against: before.ID, AgainstShortID: before.ShortID, AgainstTime: &t})
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if !out[i].Time.Equal(out[j].Time) {
+			return out[i].Time.After(out[j].Time)
+		}
+		return out[i].Snapshot < out[j].Snapshot
+	})
+	return out
 }
 
 // Acknowledged is what AcknowledgeOutside cleared.

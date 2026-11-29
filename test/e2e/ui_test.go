@@ -325,6 +325,15 @@ func TestUIPages(t *testing.T) {
 	setField(`.findfile form input`, "LATER.TXT")
 	run(t, ctx, "find LATER.TXT, ignoring case", chromedp.Click(`.findfile form button:not(.link)`, chromedp.ByQuery))
 	waitFor(t, "LATER.TXT found, ignoring case", 60*time.Second, func() bool { return strings.Contains(foundText(), "later.txt") })
+	// Show: where it was added. later.txt came in a snapshot after the job's first.
+	var shown bool
+	run(t, ctx, "Show where it was added", chromedp.Evaluate(`(() => { const s = document.querySelector('.findopts select'); s.value = 'added';
+		s.dispatchEvent(new Event('change', {bubbles: true})); return true; })()`, &shown))
+	run(t, ctx, "find where LATER.TXT was added", chromedp.Click(`.findfile form button:not(.link)`, chromedp.ByQuery))
+	waitFor(t, "later.txt under Added in", 60*time.Second, func() bool {
+		f := foundText()
+		return strings.Contains(f, "Added in") && strings.Contains(f, "later.txt")
+	})
 	var ic []struct{ Matches []struct{ Path string } }
 	must(t, json.Unmarshal(e.cli("snapshot", "find", web, "LATER.TXT", "--ignore-case", "--oldest", "2026-01-01"), &ic))
 	if len(ic) == 0 || !strings.HasSuffix(ic[0].Matches[0].Path, "later.txt") {
@@ -367,6 +376,20 @@ func TestUIPages(t *testing.T) {
 	})
 	clickText(t, ctx, "button", "Only changes")
 	waitText(t, ctx, "later.txt")
+	// Each count shows or hides its kind: + alone leaves later.txt, and no other mark, in the tree.
+	run(t, ctx, "the + count", chromedp.Click(`.chgs button.chg.add`, chromedp.ByQuery))
+	waitFor(t, "only the new files marked", 30*time.Second, func() bool {
+		var other, added int
+		_ = chromedp.Run(ctx, chromedp.Evaluate(`[...document.querySelectorAll('.trow .chg')].filter((c) => !c.classList.contains('add')).length`, &other),
+			chromedp.Evaluate(`document.querySelectorAll('.trow .chg.add').length`, &added))
+		return other == 0 && added >= 1
+	})
+	var pressed string
+	run(t, ctx, "the + count again", chromedp.Click(`.chgs button.chg.add`, chromedp.ByQuery),
+		chromedp.Evaluate(`document.querySelector('.chgs button.chg.add').getAttribute('aria-pressed')`, &pressed))
+	if pressed != "false" {
+		t.Fatalf("a second click on the + count must show every change again: aria-pressed %q", pressed)
+	}
 	// The same search box, above the tree: its matches open in the tree.
 	waitText(t, ctx, "Find in this snapshot")
 	run(t, ctx, "find in this snapshot", chromedp.SendKeys(`.findfile form input`, "later.txt", chromedp.ByQuery), chromedp.Click(`.findfile form button:not(.link)`, chromedp.ByQuery))

@@ -50,6 +50,14 @@ replaces it under the same name and tag, `v0.1-dev`, and installs as an upgrade 
   always with a reason, in primary, off-site or both; Prune now; rolling a repository back from S3 versions, picking
   what was deleted or overwritten to bring back, while the gateway holds the agent's writes; restoring onto another
   host.
+- **A snapshot's changes by kind, and where a file was added or removed.** On a snapshot's Files, each count beside
+  Only changes (**+** new, **−** removed, **M** changed, **U** metadata, **T** type) shows or hides its kind, alone
+  or with others; the API and `holdfast snapshot changes` take `only`/`--only` (`added`, `removed`,
+  `content_changed`, `metadata_changed`, `type_changed`), and their counts stay of every change. Find a file's
+  Options → Show finds **where it was added** or **where it was removed** (`only=added|removed`, `holdfast snapshot
+  find --only`): each snapshot of a job against the one before it, from the same one `restic find`. A removed file
+  shows the last snapshot that held it; one already in a job's oldest snapshot is marked first backup, or oldest kept
+  when older ones are gone. Its links open the snapshot with only that change shown.
 - **The agent checks the names the server sends** before it uses one in a file name: a command's ID must be a UUID,
   as the server makes them, and a job's ID, a PostgreSQL connection's name and a job's database must be ones the
   server can save. Before, a server that was broken or taken over could make the agent, as root, write files outside

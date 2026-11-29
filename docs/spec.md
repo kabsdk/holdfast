@@ -967,6 +967,16 @@ Restore and inspection behave like restic does on the host.
   why, and turns Find off. `GET /api/v1/agents/{agent}/find?pattern=…&ignore_case=1&oldest=…&newest=…&tz=…` and
   `holdfast snapshot find <agent> <pattern> --ignore-case --oldest --newest --tz` refuse the same, in the same words:
   a day that is not one, a day after today, or From after To. The days are whole days in the zone given.
+- Under Options, **Show** chooses what Find lists: **snapshots that hold it** (the default), **where it was added** or
+  **where it was removed** (`only=added|removed`, `--only added|removed`). Added or removed compares each snapshot of a
+  job with the one before it that the repository still holds, by path, from one `restic find` over all of them: a
+  match removed shows **Removed in** that snapshot and **Last in** the one before, as it was there; a match added
+  shows **Added in**. A match in a job's oldest snapshot counts as added there, marked **first backup**, or **oldest
+  kept** when older snapshots of the job are gone (it was added then or before). Between two snapshots that are not
+  next to each other, as after retention, the change happened somewhere between them. The Modified days are hidden
+  while it is chosen: added or removed takes no From or To, and no single snapshot, and the API and the CLI refuse
+  them with it. Each snapshot links to its folder; **Removed in** and **Added in** open with only that kind of change
+  shown (§5.3). Snapshots of no job, and ones the catalogue has not read yet, are left out.
 - 0.7's squares per retention rule, its list of snapshots and its separate calendar page are gone:
   `#/hosts/{agent}/jobs/{job}/snapshots` opens the job page.
 
@@ -974,7 +984,7 @@ Restore and inspection behave like restic does on the host.
 
 | Tab | Behaviour |
 | --- | --- |
-| Files | One tree of the snapshot, names and metadata only: folders open in place, each entry with its change, mode, owner, size and time. A folder is read when it is opened (`restic ls` of that folder, 1 000 entries at a time). The change is `restic diff --metadata`'s mark against the snapshot before, or any older one chosen: **+** new, **−** removed (shown struck through, from the older snapshot), **M** content changed, **U** metadata only, **T** type changed, with their counts; a closed folder says how many changed inside. **Only changes** shows just those and their folders. **Find in this snapshot**, the job page's search box (§5.2) above the tree, looks in this one (`restic find --snapshot`); its matches open in the tree. Each entry has **Restore…** (only that, §5.4), and a changed file **Diff…**: restore both versions to diff on the host (§5.4) and run the `diff -u` it prints, on the host. It never shows contents or line diffs, as restic does not. The first 10 000 changes mark the tree; `holdfast snapshot changes` lists all. `#/…/snapshots/{id}/changes` opens Files. |
+| Files | One tree of the snapshot, names and metadata only: folders open in place, each entry with its change, mode, owner, size and time. A folder is read when it is opened (`restic ls` of that folder, 1 000 entries at a time). The change is `restic diff --metadata`'s mark against the snapshot before, or any older one chosen: **+** new, **−** removed (shown struck through, from the older snapshot), **M** content changed, **U** metadata only, **T** type changed, with their counts; a closed folder says how many changed inside. **Only changes** shows just those and their folders. Each count turns its kind on or off, alone or with others; the others dim, and turning the last one off shows every change again (`?only=added,removed,content_changed,metadata_changed,type_changed` on the page's address and on `GET …/snapshots/{id}/changes`, `holdfast snapshot changes --only`). The counts are always of every change; with `only`, the API's changes, total and pages are of those kinds, so past the first 10 000 the UI asks for them on their own. **Find in this snapshot**, the job page's search box (§5.2) above the tree, looks in this one (`restic find --snapshot`); its matches open in the tree. Each entry has **Restore…** (only that, §5.4), and a changed file **Diff…**: restore both versions to diff on the host (§5.4) and run the `diff -u` it prints, on the host. It never shows contents or line diffs, as restic does not. The first 10 000 changes mark the tree; `holdfast snapshot changes` lists all. `#/…/snapshots/{id}/changes` opens Files. |
 | Restore | See §5.4. |
 
 A PostgreSQL job's snapshot holds one file, the dump: it has only Restore.
