@@ -45,7 +45,8 @@ replaces it under the same name and tag, `v0.1-dev`, and installs as an upgrade 
   restic find's Ignore case and modified days; a snapshot's **Files** as one tree with what changed against an older
   snapshot (`holdfast find --snapshot` finds a name in one snapshot); and a snapshot's **Restore** as a tree of ticks,
   restic's `--exclude` or `--include`, in one column. Lists share their columns, evenly spaced, nothing running into
-  the next; the breadcrumbs follow the side menu, every part a link; each retention tier is in its own unit.
+  the next; the tree's Size column holds every size whole, up to `1023.9 MiB`; the breadcrumbs follow the side menu,
+  every part a link; each retention tier is in its own unit.
 - Retention by time windows, decided by restic's `forget --dry-run`; checks with stable codes; deleting snapshots,
   always with a reason, in primary, off-site or both; Prune now; rolling a repository back from S3 versions, picking
   what was deleted or overwritten to bring back, while the gateway holds the agent's writes; restoring onto another

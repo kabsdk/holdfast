@@ -87,6 +87,8 @@ func TestUIPages(t *testing.T) {
 	must(t, os.MkdirAll(src+"/many/zz-dir", 0o755))
 	must(t, os.WriteFile(src+"/many/zz-dir/keep.txt", []byte("keep\n"), 0o644))
 	must(t, os.WriteFile(src+"/swap", []byte("a file at first\n"), 0o644))
+	// The longest size the tree writes, 1023.9 KiB: its Size column must hold it whole (below).
+	must(t, os.WriteFile(src+"/wide.bin", make([]byte, 1048474), 0o644))
 	e := newEnvWith(t, envOpts{OIDC: true})
 	const web = "web01.example.com"
 	// A short retention, so that every save trips R101 and the UI's accept is used below.
@@ -425,6 +427,16 @@ func TestUIPages(t *testing.T) {
 		_ = chromedp.Run(ctx, chromedp.Evaluate(`[...document.querySelectorAll('.trow')].filter((r) => r.textContent.includes('later.txt') && r.querySelector('.chg.add')).length`, &marked))
 		return marked == 1
 	})
+	// A size is never cut off: wide.bin's 1023.9 KiB fits its column, in the browser's monospace font.
+	var size struct {
+		Text string
+		Cut  bool
+	}
+	run(t, ctx, "wide.bin's size", chromedp.Evaluate(`(() => { const r = [...document.querySelectorAll('.trow')].find((r) => r.textContent.includes('wide.bin'));
+		const c = r.children[4]; return { text: c.textContent, cut: c.scrollWidth > c.clientWidth }; })()`, &size))
+	if size.Text != "1023.9 KiB" || size.Cut {
+		t.Fatalf("wide.bin's size %q is cut off: %v", size.Text, size.Cut)
+	}
 	clickText(t, ctx, "button", "Only changes")
 	waitText(t, ctx, "later.txt")
 	// Each count shows or hides its kind: + alone leaves later.txt, and no other mark, in the tree.
