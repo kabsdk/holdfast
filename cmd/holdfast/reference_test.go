@@ -23,7 +23,9 @@ func TestCLIReference(t *testing.T) {
 		t.Fatal(err)
 	}
 	const start, end = "<!-- cli-reference:start -->", "<!-- cli-reference:end -->"
-	page := string(b)
+	// A checkout with CRLF line endings, as on Windows, compares the same and keeps its endings on -update.
+	crlf := strings.Contains(string(b), "\r\n")
+	page := strings.ReplaceAll(string(b), "\r\n", "\n")
 	i, j := strings.Index(page, start), strings.Index(page, end)
 	if i < 0 || j < i {
 		t.Fatalf("%s has no %s … %s", path, start, end)
@@ -35,6 +37,9 @@ func TestCLIReference(t *testing.T) {
 		t.Fatal("the manual's CLI reference is stale: go test ./cmd/holdfast -run TestCLIReference -update")
 	}
 	page = page[:i+len(start)] + want + page[j:]
+	if crlf {
+		page = strings.ReplaceAll(page, "\n", "\r\n")
+	}
 	if err := os.WriteFile(path, []byte(page), 0o644); err != nil {
 		t.Fatal(err)
 	}
