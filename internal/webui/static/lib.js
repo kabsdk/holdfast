@@ -100,6 +100,18 @@ export function fmtTime(t) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
+// cmpTime orders two of the API's times (RFC 3339, to the nanosecond, in any zone) as they fall: below 0 when a is
+// earlier. A Date keeps milliseconds only, and the strings sort wrongly across zones or with a fraction ("…:00.5Z"
+// before "…:00Z").
+export function cmpTime(a, b) {
+  const key = (t) => {
+    const m = /^(.*T\d\d:\d\d:\d\d)(?:\.(\d+))?(Z|[+-]\d\d:\d\d)$/.exec(t || '');
+    return m ? [Date.parse(m[1] + m[3]), (m[2] || '').padEnd(9, '0')] : [Date.parse(t), ''];
+  };
+  const [x, xf] = key(a), [y, yf] = key(b);
+  return x !== y ? x - y : xf < yf ? -1 : xf > yf ? 1 : 0;
+}
+
 export function fmtDay(t) {
   return t ? fmtTime(t).slice(0, 10) : '—';
 }

@@ -57,10 +57,12 @@ replaces it under the same name and tag, `v0.1-dev`, and installs as an upgrade 
   Options → Show finds **where it was added** or **where it was removed** (`only=added|removed`, `holdfast snapshot
   find --only`): each snapshot of a job against the one before it, from the same one `restic find`. A removed file
   shows the last snapshot that held it; one already in a job's oldest snapshot is marked first backup, or oldest kept
-  when older ones are gone. It compares the snapshots that were in the repository while it ran, with the same one
-  before as Changes, and takes no `--snapshot`, `--oldest` or `--newest`. Its links open the snapshot with only that
+  when older ones are gone. It compares the snapshots that were in the repository while it ran, bringing the
+  catalogue to them first, with the same one before as Changes, and takes no `--snapshot`, `--oldest` or `--newest`. Its links open the snapshot with only that
   change shown, against the snapshot it compared with; a job's oldest snapshot opens as it is. In Only changes, a
-  removed folder opens and a change past a folder's first 1 000 entries shows. Find a file is on the off-site job
+  removed folder opens, with its entries' metadata from the snapshot it is compared with, and a change past a
+  folder's first 1 000 entries shows, as does the folder that holds it. Files finds the snapshots before one by their
+  times to the nanosecond, not by comparing them as text. Find a file is on the off-site job
   page too. An answer for an earlier choice in the UI no longer replaces the current one.
 - **The agent checks the names the server sends** before it uses one in a file name or gives it to restic: a
   command's ID must be a UUID, as the server makes them, a restore's snapshot ID hex, and a job's ID, a PostgreSQL

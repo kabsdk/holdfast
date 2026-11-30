@@ -102,3 +102,27 @@ func TestChangedIn(t *testing.T) {
 		t.Fatalf("added: %+v, want %+v", r, want)
 	}
 }
+
+// TestCatalogued: Find brings the catalogue to the repository when they differ, such as a tombstone for a snapshot
+// that is back.
+func TestCatalogued(t *testing.T) {
+	gone := time.Date(2026, 11, 20, 2, 0, 0, 0, time.UTC)
+	cat := []store.Snapshot{{ID: "a"}, {ID: "b"}, {ID: "old", GoneAt: &gone}}
+	for _, c := range []struct {
+		listed []string
+		want   bool
+	}{
+		{[]string{"a", "b"}, true},
+		{[]string{"a", "b", "old"}, false}, // back after its tombstone
+		{[]string{"a"}, false},             // b went
+		{[]string{"a", "b", "new"}, false}, // not catalogued yet
+	} {
+		listed := map[string]bool{}
+		for _, id := range c.listed {
+			listed[id] = true
+		}
+		if got := catalogued(cat, listed); got != c.want {
+			t.Errorf("catalogued with %v listed = %v, want %v", c.listed, got, c.want)
+		}
+	}
+}

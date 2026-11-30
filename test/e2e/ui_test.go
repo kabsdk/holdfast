@@ -83,6 +83,10 @@ func TestUIPages(t *testing.T) {
 	for i := range 1001 {
 		must(t, os.WriteFile(fmt.Sprintf("%s/many/f%04d.txt", src, i), nil, 0o644))
 	}
+	// A folder past the first 1 000 entries of many that gains a file, and a file that becomes a folder, then goes.
+	must(t, os.MkdirAll(src+"/many/zz-dir", 0o755))
+	must(t, os.WriteFile(src+"/many/zz-dir/keep.txt", []byte("keep\n"), 0o644))
+	must(t, os.WriteFile(src+"/swap", []byte("a file at first\n"), 0o644))
 	e := newEnvWith(t, envOpts{OIDC: true})
 	const web = "web01.example.com"
 	// A short retention, so that every save trips R101 and the UI's accept is used below.
@@ -91,6 +95,10 @@ func TestUIPages(t *testing.T) {
 	must(t, os.WriteFile(src+"/later.txt", []byte("a second version\n"), 0o644))
 	must(t, os.RemoveAll(src+"/gone"))
 	must(t, os.WriteFile(src+"/many/zz-new.txt", []byte("new\n"), 0o644))
+	must(t, os.WriteFile(src+"/many/zz-dir/deep.txt", []byte("deep\n"), 0o644))
+	must(t, os.Remove(src+"/swap"))
+	must(t, os.MkdirAll(src+"/swap", 0o755))
+	must(t, os.WriteFile(src+"/swap/in.txt", []byte("a folder now\n"), 0o644))
 	e.cli("job", "run", web, "system")
 	waitFor(t, "a second snapshot", 2*time.Minute, func() bool { return len(e.snapshotIDs(web)) >= 2 })
 	snaps := e.snapshotIDs(web)
@@ -366,6 +374,12 @@ func TestUIPages(t *testing.T) {
 	}
 	findAndOpen("zz-new.txt", "added")
 	waitFor(t, "zz-new.txt marked new, past its folder's first 1 000", 30*time.Second, marked("zz-new.txt", "add"))
+	// deep.txt is in zz-dir, which only its metadata changed in, past many's first 1 000: the folder shows for it.
+	open(t, ctx, "#/agents/"+web+"/jobs/system/calendar")
+	waitText(t, ctx, "Find a file")
+	clickText(t, ctx, "button", "Options")
+	findAndOpen("deep.txt", "added")
+	waitFor(t, "deep.txt marked new, in a folder past its parent's first 1 000", 30*time.Second, marked("deep.txt", "add"))
 	open(t, ctx, "#/agents/"+web+"/jobs/system/calendar")
 	waitText(t, ctx, "Find a file")
 	clickText(t, ctx, "button", "Options")
@@ -525,6 +539,48 @@ func TestUIPages(t *testing.T) {
 	if timeFields != 0 {
 		t.Fatal("the rollback page asks for a time; it lists what to bring back")
 	}
+
+	// The API's times are ordered as they fall, to the nanosecond and across zones, which their strings are not: the
+	// snapshots before this one, and the comparison a find's link names, depend on it.
+	var order string
+	run(t, ctx, "cmpTime", chromedp.Evaluate(`import('/lib.js').then(({ cmpTime }) => [
+		['2026-11-29T08:20:00Z', '2026-11-29T08:20:00.5Z'], ['2026-11-29T08:20:00.123456Z', '2026-11-29T08:20:00.123457Z'],
+		['2026-11-29T09:20:00+01:00', '2026-11-29T08:20:00Z'], ['2026-11-29T08:20:01Z', '2026-11-29T08:20:00.999999999Z'],
+	].map(([a, b]) => Math.sign(cmpTime(a, b))).join(','))`, &order, func(p *runtime.EvaluateParams) *runtime.EvaluateParams { return p.WithAwaitPromise(true) }))
+	if order != "-1,-1,0,1" {
+		t.Fatalf("cmpTime orders the times %s, want -1,-1,0,1", order)
+	}
+
+	// swap, a folder since the second backup, is a file in one more and gone in the next: removed as a file against the
+	// one, as a folder against the one before. The older snapshot's listing is its own for each comparison, so the
+	// folder opens after switching from the file.
+	backup := func(what string) {
+		n := len(e.snapshotIDs(web))
+		e.cli("job", "run", web, "system")
+		waitFor(t, what, 2*time.Minute, func() bool { return len(e.snapshotIDs(web)) > n })
+	}
+	must(t, os.RemoveAll(src+"/swap"))
+	must(t, os.WriteFile(src+"/swap", []byte("a file again\n"), 0o644))
+	backup("a snapshot with swap a file")
+	must(t, os.Remove(src+"/swap"))
+	backup("a snapshot without swap")
+	three := e.snapshotIDs(web) // without swap, swap a file, swap a folder
+	swap := func(js string) func() bool {
+		return func() bool {
+			var ok bool
+			_ = chromedp.Run(ctx, chromedp.Evaluate(`(() => { const r = [...document.querySelectorAll('.trow')].find((r) => /^swap\/?$/.test(r.querySelector('.tname > span:not(.tpad):not(.inside)')?.textContent || ''));
+				return !!r && (`+js+`); })()`, &ok))
+			return ok
+		}
+	}
+	open(t, ctx, "#/agents/"+web+"/snapshots/"+three[0]+"/files?against="+three[1])
+	waitFor(t, "swap removed as a file, with its metadata from the snapshot before", 60*time.Second,
+		swap(`!!r.querySelector('.chg.del') && !r.querySelector('.twist') && r.querySelector('.tmeta').textContent.trim() !== ''`))
+	run(t, ctx, "compare with the one before that", chromedp.Evaluate(`(() => { const s = document.querySelector('.treebar select'); s.value = `+strconv.Quote(three[2])+`;
+		s.dispatchEvent(new Event('change', {bubbles: true})); return true; })()`, nil))
+	waitFor(t, "swap removed as a folder, which opens", 60*time.Second, swap(`!!r.querySelector('.chg.del') && !!r.querySelector('.twist')`))
+	run(t, ctx, "open swap", chromedp.Evaluate(`[...document.querySelectorAll('.trow .twist')].find((b) => /swap$/.test(b.getAttribute('aria-label'))).click()`, nil))
+	waitFor(t, "in.txt removed with swap", 30*time.Second, marked("in.txt", "del"))
 
 	// Add agent, with no S3 key (decision 041): the enrollment code and the install command. Its name need not be an
 	// FQDN (decision 056).

@@ -1,4 +1,4 @@
-import { html, useState, useEffect, useRef, useMemo, usePoll, useAction, link, fmtTime, fmtDay, bytes, can, ErrorBox, Loading, Menu, isPG, dbIcon, dumpFile, folderIcon, SiteTag, browserZone } from '../lib.js';
+import { html, useState, useEffect, useRef, useMemo, usePoll, useAction, link, fmtTime, fmtDay, cmpTime, bytes, can, ErrorBox, Loading, Menu, isPG, dbIcon, dumpFile, folderIcon, SiteTag, browserZone } from '../lib.js';
 import { DateField, rangeProblem } from '../datefield.js';
 import { api } from '../api.js';
 import { Restore, PGRestore, DeleteDialog, EVERYTHING, onlyThis } from './restore.js';
@@ -149,7 +149,7 @@ function FileTree({ fqdn, snap, host, older, onRestoreOnly }) {
     return s;
   });
   const [dirs, setDirs] = useState({}); // folder → its entries as far as read
-  const [before, setBefore] = useState({}); // folder → its entries in the older snapshot, for what was removed
+  const [before, setBefore] = useState({}); // older snapshot + folder → its entries there, for what was removed
   const asked = useRef(new Set());
   const [only, setOnly] = useState(startKinds.size > 0);
   const [kinds, setKinds] = useState(startKinds); // the marks shown, each on or off; none: every change
@@ -166,17 +166,19 @@ function FileTree({ fqdn, snap, host, older, onRestoreOnly }) {
   const find = useAction();
   const [diffAt, setDiffAt] = useState(null);
   const mayRestore = can(host, 'restore.new_dir');
-  // The marks by path, how many changed below each folder, what each folder lost, the names that changed in each
-  // folder, and which of them are folders (restic diff ends a folder's path with /).
+  // The marks by path, how many changed below each folder, what each folder lost, the names in each folder that
+  // changed or hold a change, and which of them are folders (restic diff ends a folder's path with /).
   const idx = useMemo(() => {
     const marks = new Map(), inside = new Map(), removed = new Map(), named = new Map(), folders = new Set();
+    const name = (p) => p.slice(p.lastIndexOf('/') + 1);
     shownChanges.forEach((c) => {
-      const p = trimSlash(c.path), d = parentOf(p), name = p.slice(p.lastIndexOf('/') + 1);
+      const p = trimSlash(c.path), d = parentOf(p);
       marks.set(p, c.modifier);
       if (c.path.endsWith('/')) folders.add(p);
       for (let x = d; ; x = parentOf(x)) { inside.set(x, (inside.get(x) || 0) + 1); if (x === '/') break; }
-      named.set(d, [...(named.get(d) || []), name]);
-      if (c.modifier === '-') removed.set(d, [...(removed.get(d) || []), name]);
+      // The change, and each folder above it, so it shows even when a folder on the way is past its parent's first 1 000.
+      for (let x = p; x !== '/'; x = parentOf(x)) { const up = parentOf(x); named.set(up, (named.get(up) || new Set()).add(name(x))); }
+      if (c.modifier === '-') removed.set(d, [...(removed.get(d) || []), name(p)]);
     });
     return { marks, inside, removed, named, folders };
   }, [ch.data, chk.data, sel]);
@@ -191,9 +193,10 @@ function FileTree({ fqdn, snap, host, older, onRestoreOnly }) {
   useEffect(() => {
     open.forEach((p) => { if (idx.marks.get(p) !== '-' && !asked.current.has(p + '#1')) read(p); });
     if (against) idx.removed.forEach((_, d) => {
-      if (open.has(d) && !asked.current.has('before:' + d)) {
-        asked.current.add('before:' + d);
-        api.files(fqdn, against, d, 1).then((x) => setBefore((m) => ({ ...m, [d]: x.entries })), () => {});
+      const k = against + ':' + d;
+      if (open.has(d) && !asked.current.has('before:' + k)) {
+        asked.current.add('before:' + k);
+        api.files(fqdn, against, d, 1).then((x) => setBefore((m) => ({ ...m, [k]: x.entries })), () => {});
       }
     });
   });
@@ -223,9 +226,9 @@ function FileTree({ fqdn, snap, host, older, onRestoreOnly }) {
     const here = new Set(d.entries.map((n) => n.name));
     // Changed entries not among those read: the removed ones, from the older snapshot; and in Only changes, the ones
     // past the folder's first 1 000, which it shows without reading the rest.
-    const extra = (idx.named.get(dir) || []).filter((name) => !here.has(name) && (only || idx.marks.get(childOf(dir, name)) === '-')).map((name) => {
+    const extra = [...(idx.named.get(dir) || [])].filter((name) => !here.has(name) && (only || idx.marks.get(childOf(dir, name)) === '-')).map((name) => {
       const p = childOf(dir, name), gone = idx.marks.get(p) === '-';
-      const old = gone ? (before[dir] || []).find((x) => x.name === name) : null;
+      const old = gone ? (before[against + ':' + dir] || []).find((x) => x.name === name) : null;
       return { ...(old || { name, type: idx.folders.has(p) || idx.inside.has(p) ? 'dir' : '' }), name, path: p, gone };
     });
     const list = [...d.entries, ...extra].sort((x, y) => (x.name < y.name ? -1 : x.name > y.name ? 1 : 0));
@@ -363,7 +366,7 @@ export function Snapshot({ fqdn, id, tab, vault, hosts, settings }) {
   // A removed PostgreSQL job's dumps still restore into a database: the snapshot list carries what the job was.
   const job = h.jobs.find((j) => j.id === snap.job_id) || (snap.postgresql ? { id: snap.job_id, engine: 'postgresql', postgresql: snap.postgresql, removed: true } : undefined);
   const pg = isPG(job);
-  const older = all.data.filter((s) => s.job_id === snap.job_id && !s.gone_at && s.time < snap.time);
+  const older = all.data.filter((s) => s.job_id === snap.job_id && !s.gone_at && cmpTime(s.time, snap.time) < 0);
   const base = link('agents', fqdn, 'snapshots', snap.id);
   const t = tab === 'changes' ? 'files' : tab; // Changes is part of Files now; its old address opens Files
   const mayDelete = can(h, 'snapshot.delete');

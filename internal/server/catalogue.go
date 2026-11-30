@@ -85,24 +85,8 @@ func (s *Server) RefreshCatalogue(ctx context.Context, fqdn string) error {
 		_ = s.st.Q().RecordCatalogueError(ctx, fqdn, err.Error())
 		return fmt.Errorf("reading the snapshots of %s: %w", fqdn, err)
 	}
-	rows := make([]store.Snapshot, 0, len(list))
-	for _, sn := range list {
-		rows = append(rows, toCatalogueRow(fqdn, sn))
-	}
-	var added, gone int
-	if err := s.st.InTx(ctx, func(q *store.Q) error {
-		var err error
-		added, gone, err = q.SyncSnapshots(ctx, fqdn, rows, at)
-		if err != nil || gone == 0 {
-			return err
-		}
-		return q.Audit(ctx, store.AuditEntry{Actor: systemActor.Name, Source: systemActor.Source, Action: "snapshot.disappeared", FQDN: fqdn,
-			Detail: map[string]any{"count": gone}})
-	}); err != nil {
+	if err := s.syncCatalogue(ctx, fqdn, list, at); err != nil {
 		return err
-	}
-	if gone > 0 {
-		s.log.Warn("snapshots disappeared from a repository without Holdfast deleting them", "host", fqdn, "count", gone)
 	}
 	// The repository's passwords: one added outside Holdfast raises a banner (decision 032).
 	if keys, err := r.Keys(ctx); err != nil {
@@ -124,6 +108,30 @@ func (s *Server) RefreshCatalogue(ctx context.Context, fqdn string) error {
 		if err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// syncCatalogue makes a host's catalogue match a listing of its repository that started at at.
+func (s *Server) syncCatalogue(ctx context.Context, fqdn string, list []restic.Snapshot, at time.Time) error {
+	rows := make([]store.Snapshot, 0, len(list))
+	for _, sn := range list {
+		rows = append(rows, toCatalogueRow(fqdn, sn))
+	}
+	var added, gone int
+	if err := s.st.InTx(ctx, func(q *store.Q) error {
+		var err error
+		added, gone, err = q.SyncSnapshots(ctx, fqdn, rows, at)
+		if err != nil || gone == 0 {
+			return err
+		}
+		return q.Audit(ctx, store.AuditEntry{Actor: systemActor.Name, Source: systemActor.Source, Action: "snapshot.disappeared", FQDN: fqdn,
+			Detail: map[string]any{"count": gone}})
+	}); err != nil {
+		return err
+	}
+	if gone > 0 {
+		s.log.Warn("snapshots disappeared from a repository without Holdfast deleting them", "host", fqdn, "count", gone)
 	}
 	if added > 0 {
 		s.log.Debug("catalogue refreshed", "host", fqdn, "added", added)
@@ -607,6 +615,8 @@ func (s *Server) Find(ctx context.Context, fqdn string, in FindInput) ([]FoundIn
 	// ran count: they are read before and after it, and the find runs again if they changed meanwhile.
 	var found []restic.Found
 	var searched map[string]bool
+	var after []restic.Snapshot
+	var afterAt time.Time
 	for try := 1; ; try++ {
 		var before []restic.Snapshot
 		if in.Only != "" {
@@ -615,8 +625,8 @@ func (s *Server) Find(ctx context.Context, fqdn string, in FindInput) ([]FoundIn
 		if err == nil {
 			found, err = r.Find(fctx, pattern, opts, only...)
 		}
-		var after []restic.Snapshot
 		if err == nil && in.Only != "" {
+			afterAt = s.now()
 			after, err = r.Snapshots(fctx)
 		}
 		if errors.Is(fctx.Err(), context.DeadlineExceeded) {
@@ -639,6 +649,17 @@ func (s *Server) Find(ctx context.Context, fqdn string, in FindInput) ([]FoundIn
 	list, err := s.st.Q().ListSnapshots(ctx, fqdn, store.SnapshotFilter{WithGone: in.Only != ""})
 	if err != nil {
 		return nil, err
+	}
+	// The catalogue can be behind the repository just read: a backup it has not read yet, or a snapshot back after its
+	// tombstone, which would take no part and make a false addition. It is brought to that listing first, as a refresh
+	// would, so the comparisons and the links to them use the snapshots the find searched.
+	if in.Only != "" && !catalogued(list, searched) {
+		if err := s.syncCatalogue(ctx, fqdn, after, afterAt); err != nil {
+			return nil, err
+		}
+		if list, err = s.st.Q().ListSnapshots(ctx, fqdn, store.SnapshotFilter{WithGone: true}); err != nil {
+			return nil, err
+		}
 	}
 	byID := map[string]store.Snapshot{}
 	for _, sn := range list {
@@ -673,6 +694,21 @@ func sameSnapshots(a, b []restic.Snapshot) map[string]bool {
 		}
 	}
 	return ids
+}
+
+// catalogued says whether the catalogue holds what a listing of the repository held: each listed snapshot, and no
+// other that is not gone.
+func catalogued(list []store.Snapshot, listed map[string]bool) bool {
+	live := 0
+	for _, sn := range list {
+		if sn.GoneAt == nil {
+			if !listed[sn.ID] {
+				return false
+			}
+			live++
+		}
+	}
+	return live == len(listed)
 }
 
 // changedIn turns a find's matches into where they were added or removed (spec §5.2): each snapshot of a job against

@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/kabsdk/holdfast/internal/restic"
 )
 
@@ -149,6 +151,23 @@ func TestSnapshotCatalogueAndReads(t *testing.T) {
 		if where[k] != v {
 			t.Fatalf("find *.txt --only added: %v, want %v", where, want)
 		}
+	}
+	// A tombstone for a snapshot that is in the repository (one that came back, say) is cleared by the find, which
+	// compares the snapshots restic searched: a.txt is not added in the newest, as if the older one had none.
+	conn, err := pgx.Connect(context.Background(), e.dsn)
+	must(t, err)
+	_, err = conn.Exec(context.Background(), `UPDATE snapshots SET gone_at = now() WHERE fqdn = $1 AND id = $2`, fqdn, older.ID)
+	must(t, err)
+	_ = conn.Close(context.Background())
+	var again []changedIn
+	must(t, json.Unmarshal(e.cli("snapshot", "find", fqdn, "a.txt", "--only", "added"), &again))
+	if len(again) != 1 || again[0].ShortID != older.ShortID || !again[0].FirstBackup {
+		t.Fatalf("find a.txt --only added with a stale tombstone for %s: %+v", older.ShortID, again)
+	}
+	var live []catSnapshot
+	must(t, json.Unmarshal(e.cli("snapshot", "list", fqdn), &live))
+	if len(live) != 2 {
+		t.Fatalf("the find must bring the catalogue back to the repository: %d snapshots", len(live))
 	}
 	for _, bad := range [][]string{{"--only", "changed"}, {"--only", "removed", "--snapshot", newest.ShortID}, {"--only", "added", "--oldest", "2026-01-01"}} {
 		if out, err := e.cliErr(append([]string{"snapshot", "find", fqdn, "*.txt"}, bad...)...); err == nil {
