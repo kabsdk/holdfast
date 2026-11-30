@@ -273,15 +273,21 @@ func TestCheckRetriedAfterALiveLock(t *testing.T) {
 	cfg.CheckRetryAfter = 20 * time.Second // and its retry an hour
 	must(t, agent.WriteConfig(a.cfgPath, cfg))
 
-	// The held lock: a backup's, which the agent's backups share and its check cannot.
-	more := filepath.Join(t.TempDir(), "more")
-	must(t, os.MkdirAll(more, 0o755))
-	must(t, os.WriteFile(filepath.Join(more, "f"), []byte("held"), 0o644))
-	holder := resticCmd(e.resticAsAgent(a, e.escrow()[fqdn]), "backup", "--host", fqdn, "--tag", "job=data", "--", more)
+	// The held lock: a backup's, which the agent's backups share and its check cannot. It backs up what a command
+	// writes, and the command writes nothing for an hour, so the backup holds its lock until it is stopped: a backup of
+	// a small folder could take its lock and drop it before the bucket was looked at. The command is in the backup's
+	// process group, and goes with it.
+	holder := resticCmd(e.resticAsAgent(a, e.escrow()[fqdn]), "backup", "--host", fqdn, "--tag", "job=data", "--stdin-filename", "held",
+		"--stdin-from-command", "--", "sleep", "3600")
+	holder.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	must(t, holder.Start())
+	t.Cleanup(func() {
+		_ = syscall.Kill(-holder.Process.Pid, syscall.SIGCONT)
+		_ = syscall.Kill(-holder.Process.Pid, syscall.SIGKILL)
+		_ = holder.Wait()
+	})
 	waitFor(t, "the holder's lock in the bucket", time.Minute, func() bool { return len(e.locks(fqdn)) > 0 })
 	must(t, holder.Process.Signal(syscall.SIGSTOP))
-	t.Cleanup(func() { _ = holder.Process.Signal(syscall.SIGCONT); _ = holder.Process.Kill(); _ = holder.Wait() })
 
 	e.runAgent(a)
 	checks := func() []event {
