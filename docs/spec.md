@@ -975,7 +975,8 @@ Restore and inspection behave like restic does on the host.
   snapshot's Changes compare with (§5.3): the newest with an earlier time, the first by ID at that time. Only
   snapshots in the repository while the find ran take part; they are read before and after it, and it runs again,
   up to three times, if they changed meanwhile. A catalogue that differs from that listing, such as a tombstone for
-  a snapshot that is back or a backup not read yet, is brought to it first, as a refresh would (decision 032). A match removed shows **Removed in** that snapshot and **Last in** the
+  a snapshot that is back or a backup not read yet, is brought to it first, as a refresh would (decision 032); a
+  catalogue already synced from a later listing is kept, and the find runs again while the two differ. A match removed shows **Removed in** that snapshot and **Last in** the
   one before, as it was there; a match added shows **Added in**. A match in a job's oldest snapshot counts as added there, marked **first backup**, or **oldest
   kept** when older snapshots of the job are gone (it was added then or before). Between two snapshots that are not
   next to each other, as after retention, the change happened somewhere between them. The Modified days are hidden

@@ -1,8 +1,12 @@
 package server
 
 import (
+	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -123,6 +127,101 @@ func TestCatalogued(t *testing.T) {
 		}
 		if got := catalogued(cat, listed); got != c.want {
 			t.Errorf("catalogued with %v listed = %v, want %v", c.listed, got, c.want)
+		}
+	}
+}
+
+// TestFindKeepsANewerRefresh: a refresh whose listing started after the find's has written the catalogue first, with
+// a backup made since. Find never takes the catalogue back to its older listing: the backup stays, the refresh's time
+// stays, nothing is audited as gone, and the find runs again rather than compare with what it did not search. Once
+// the find's listing is the newer one, it is synced.
+func TestFindKeepsANewerRefresh(t *testing.T) {
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	s := newTestServer(t, func() time.Time { return now })
+	ctx := context.Background()
+	const fqdn = "web01.example.com"
+	if _, err := s.AddHost(ctx, root, AddHostInput{FQDN: fqdn, JobID: "data", Job: job("/srv")}); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	a := snapJSON(snapA, "2026-11-28T02:00:00Z") // the repository holds A only: B, made since, is not in this listing
+	script := `#!/bin/sh
+case "$*" in
+*"cat config"*) exit 10 ;;
+*"snapshots --json"*) echo '[` + a + `]' ;;
+*"find --json"*) echo find >> ` + dir + `/finds; echo '[{"snapshot":"` + snapA + `","matches":[{"path":"/srv/a.txt","type":"file"}]}]' ;;
+esac
+exit 0
+`
+	s.set.ResticBin = filepath.Join(dir, "restic")
+	if err := os.WriteFile(s.set.ResticBin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sn := func(id, at string) restic.Snapshot {
+		tm, _ := time.Parse(time.RFC3339, at)
+		return restic.Snapshot{ID: id, ShortID: id[:8], Time: tm, Hostname: fqdn, Tags: []string{"job=data"}}
+	}
+	newer := now.Add(time.Minute)
+	if err := s.syncCatalogue(ctx, fqdn, []restic.Snapshot{sn(snapA, "2026-11-28T02:00:00Z"), sn(snapB, "2026-11-29T02:00:00Z")}, newer); err != nil {
+		t.Fatal(err)
+	}
+	finds := func() int { b, _ := os.ReadFile(filepath.Join(dir, "finds")); return len(b) / len("find\n") }
+
+	if _, err := s.Find(ctx, fqdn, FindInput{Pattern: "a.txt", Only: "added"}); !errors.Is(err, ErrConflict) || finds() != 3 {
+		t.Fatalf("a find whose listing is older than the catalogue must run again, then give up: %v after %d finds", err, finds())
+	}
+	live, err := s.st.Q().ListSnapshots(ctx, fqdn, store.SnapshotFilter{})
+	if err != nil || len(live) != 2 {
+		t.Fatalf("the newer refresh's backup must stay in the catalogue: %d snapshots, %v", len(live), err)
+	}
+	if h, err := s.st.Q().GetHost(ctx, fqdn); err != nil || h.CatalogueRefreshedAt == nil || !h.CatalogueRefreshedAt.Equal(newer) {
+		t.Fatalf("the catalogue's refresh time must stay the newer one: %v, %v", h.CatalogueRefreshedAt, err)
+	}
+	if n := len(audited(t, s, fqdn, "snapshot.disappeared")); n != 0 {
+		t.Fatalf("an older listing must not audit the newer backup as gone: %d entries", n)
+	}
+
+	// Later, the find's listing is the newer one: B is gone from the repository, and the catalogue follows.
+	now = now.Add(2 * time.Minute)
+	found, err := s.Find(ctx, fqdn, FindInput{Pattern: "a.txt", Only: "added"})
+	if err != nil || len(found) != 1 || found[0].Snapshot != snapA || !found[0].FirstBackup {
+		t.Fatalf("find a.txt --only added: %+v, %v", found, err)
+	}
+	if live, _ := s.st.Q().ListSnapshots(ctx, fqdn, store.SnapshotFilter{}); len(live) != 1 || live[0].ID != snapA {
+		t.Fatalf("the find's newer listing must be synced: %+v", live)
+	}
+	if n := len(audited(t, s, fqdn, "snapshot.disappeared")); n != 1 {
+		t.Fatalf("B's disappearance must be audited once: %d entries", n)
+	}
+}
+
+// TestCatalogueSyncsNeverOverlap: two syncs of one host at once, an older listing and a newer one, in either order:
+// the catalogue always ends as the newer one has it.
+func TestCatalogueSyncsNeverOverlap(t *testing.T) {
+	s := newTestServer(t)
+	ctx := context.Background()
+	const fqdn = "web01.example.com"
+	if _, err := s.AddHost(ctx, root, AddHostInput{FQDN: fqdn, JobID: "data", Job: job("/srv")}); err != nil {
+		t.Fatal(err)
+	}
+	a := restic.Snapshot{ID: snapA, ShortID: snapA[:8], Time: time.Date(2026, 11, 28, 2, 0, 0, 0, time.UTC), Tags: []string{"job=data"}}
+	b := restic.Snapshot{ID: snapB, ShortID: snapB[:8], Time: time.Date(2026, 11, 29, 2, 0, 0, 0, time.UTC), Tags: []string{"job=data"}}
+	base := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	for i := range 20 {
+		older, newer := base.Add(time.Duration(2*i)*time.Second), base.Add(time.Duration(2*i+1)*time.Second)
+		var wg sync.WaitGroup
+		errs := make([]error, 2)
+		wg.Add(2)
+		go func() { defer wg.Done(); errs[0] = s.syncCatalogue(ctx, fqdn, []restic.Snapshot{a}, older) }()
+		go func() { defer wg.Done(); errs[1] = s.syncCatalogue(ctx, fqdn, []restic.Snapshot{a, b}, newer) }()
+		wg.Wait()
+		if err := errors.Join(errs...); err != nil {
+			t.Fatal(err)
+		}
+		live, err := s.st.Q().ListSnapshots(ctx, fqdn, store.SnapshotFilter{})
+		h, _ := s.st.Q().GetHost(ctx, fqdn)
+		if err != nil || len(live) != 2 || h.CatalogueRefreshedAt == nil || !h.CatalogueRefreshedAt.Equal(newer) {
+			t.Fatalf("round %d: the older listing took the catalogue back: %d snapshots, refreshed %v, %v", i, len(live), h.CatalogueRefreshedAt, err)
 		}
 	}
 }

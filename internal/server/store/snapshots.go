@@ -91,6 +91,18 @@ func (q *Q) SyncSnapshots(ctx context.Context, fqdn string, listed []Snapshot, n
 	return added, gone, err
 }
 
+// CatalogueNewer holds a host's catalogue for a sync until the transaction ends, so two syncs of one host never
+// overlap, and says whether the catalogue was last synced from a listing that started after at: a listing from at
+// would then take it back, and mark the newer snapshots gone.
+func (q *Q) CatalogueNewer(ctx context.Context, fqdn string, at time.Time) (bool, error) {
+	if _, err := q.db.Exec(ctx, `SELECT pg_advisory_xact_lock(4207735, hashtext($1))`, fqdn); err != nil {
+		return false, err
+	}
+	var newer bool
+	err := q.db.QueryRow(ctx, `SELECT COALESCE(catalogue_refreshed_at > $2, false) FROM hosts WHERE fqdn = $1`, fqdn, at).Scan(&newer)
+	return newer, err
+}
+
 // RecordCatalogueError keeps why a host's catalogue could not be refreshed.
 func (q *Q) RecordCatalogueError(ctx context.Context, fqdn, msg string) error {
 	_, err := q.db.Exec(ctx, `UPDATE hosts SET catalogue_error = $2 WHERE fqdn = $1`, fqdn, msg)

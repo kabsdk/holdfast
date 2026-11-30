@@ -112,7 +112,8 @@ func (s *Server) RefreshCatalogue(ctx context.Context, fqdn string) error {
 	return nil
 }
 
-// syncCatalogue makes a host's catalogue match a listing of its repository that started at at.
+// syncCatalogue makes a host's catalogue match a listing of its repository that started at at, unless a listing that
+// started later has been synced already: that one is newer, and stays.
 func (s *Server) syncCatalogue(ctx context.Context, fqdn string, list []restic.Snapshot, at time.Time) error {
 	rows := make([]store.Snapshot, 0, len(list))
 	for _, sn := range list {
@@ -120,7 +121,10 @@ func (s *Server) syncCatalogue(ctx context.Context, fqdn string, list []restic.S
 	}
 	var added, gone int
 	if err := s.st.InTx(ctx, func(q *store.Q) error {
-		var err error
+		newer, err := q.CatalogueNewer(ctx, fqdn, at)
+		if err != nil || newer {
+			return err
+		}
 		added, gone, err = q.SyncSnapshots(ctx, fqdn, rows, at)
 		if err != nil || gone == 0 {
 			return err
@@ -615,6 +619,7 @@ func (s *Server) Find(ctx context.Context, fqdn string, in FindInput) ([]FoundIn
 	// ran count: they are read before and after it, and the find runs again if they changed meanwhile.
 	var found []restic.Found
 	var searched map[string]bool
+	var list []store.Snapshot // the catalogue, which for added or removed holds what the find searched
 	var after []restic.Snapshot
 	var afterAt time.Time
 	for try := 1; ; try++ {
@@ -639,25 +644,32 @@ func (s *Server) Find(ctx context.Context, fqdn string, in FindInput) ([]FoundIn
 			break
 		}
 		if searched = sameSnapshots(before, after); searched != nil {
-			break
+			// The gone ones too: they say whether a job's oldest snapshot is its first.
+			if list, err = s.st.Q().ListSnapshots(ctx, fqdn, store.SnapshotFilter{WithGone: true}); err != nil {
+				return nil, err
+			}
+			// The catalogue can be behind the repository just read: a backup it has not read yet, or a snapshot back after
+			// its tombstone, which would take no part and make a false addition. It is brought to that listing first, as
+			// a refresh would, so the comparisons and the links to them use the snapshots the find searched. A refresh
+			// newer than the listing is kept instead, and the find runs again if the two still differ.
+			if !catalogued(list, searched) {
+				if err := s.syncCatalogue(ctx, fqdn, after, afterAt); err != nil {
+					return nil, err
+				}
+				if list, err = s.st.Q().ListSnapshots(ctx, fqdn, store.SnapshotFilter{WithGone: true}); err != nil {
+					return nil, err
+				}
+			}
+			if catalogued(list, searched) {
+				break
+			}
 		}
 		if try == 3 {
 			return nil, fmt.Errorf("the repository's snapshots changed during each of 3 finds; try again: %w", ErrConflict)
 		}
 	}
-	// The gone ones too, for added or removed: they say whether a job's oldest snapshot is its first.
-	list, err := s.st.Q().ListSnapshots(ctx, fqdn, store.SnapshotFilter{WithGone: in.Only != ""})
-	if err != nil {
-		return nil, err
-	}
-	// The catalogue can be behind the repository just read: a backup it has not read yet, or a snapshot back after its
-	// tombstone, which would take no part and make a false addition. It is brought to that listing first, as a refresh
-	// would, so the comparisons and the links to them use the snapshots the find searched.
-	if in.Only != "" && !catalogued(list, searched) {
-		if err := s.syncCatalogue(ctx, fqdn, after, afterAt); err != nil {
-			return nil, err
-		}
-		if list, err = s.st.Q().ListSnapshots(ctx, fqdn, store.SnapshotFilter{WithGone: true}); err != nil {
+	if in.Only == "" {
+		if list, err = s.st.Q().ListSnapshots(ctx, fqdn, store.SnapshotFilter{}); err != nil {
 			return nil, err
 		}
 	}
