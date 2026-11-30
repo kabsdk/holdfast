@@ -94,7 +94,11 @@ func (a *Agent) pgPassFile(conn, kind, user string) (string, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
-	pw, err := os.ReadFile(a.pgSecretPath(conn, kind))
+	secret, err := a.pgSecretPath(conn, kind)
+	if err != nil {
+		return "", err
+	}
+	pw, err := os.ReadFile(secret)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return "", err
 	}
@@ -103,7 +107,10 @@ func (a *Agent) pgPassFile(conn, kind, user string) (string, error) {
 	if len(pw) > 0 {
 		body = "*:*:*:" + esc(user) + ":" + esc(string(pw)) + "\n"
 	}
-	f := filepath.Join(dir, conn+"-"+kind+".pgpass")
+	f, err := fileIn(dir, conn+"-"+kind+".pgpass")
+	if err != nil {
+		return "", err
+	}
 	if err := writeFileAtomic(f, []byte(body), 0o600); err != nil {
 		return "", err
 	}
@@ -111,12 +118,12 @@ func (a *Agent) pgPassFile(conn, kind, user string) (string, error) {
 }
 
 // pgSecretPath is where a connection's password is kept: in the credentials directory, root-only.
-func (a *Agent) pgSecretPath(conn, kind string) string {
+func (a *Agent) pgSecretPath(conn, kind string) (string, error) {
 	name := "pg-" + conn + ".pass"
 	if kind == pgRestoreUser {
 		name = "pg-" + conn + "-restore.pass"
 	}
-	return filepath.Join(a.cfg.CredentialsDir, name)
+	return fileIn(a.cfg.CredentialsDir, name)
 }
 
 // pgURL is the connection's URL with a database: libpq's URI, with no user or password in it.
@@ -594,7 +601,10 @@ func (a *Agent) writePGSecrets(secrets map[string]proto.PGSecret) error {
 	keep := map[string]bool{}
 	for conn, s := range secrets {
 		for kind, pw := range map[string]string{pgUser: s.Password, pgRestoreUser: s.RestorePassword} {
-			p := a.pgSecretPath(conn, kind)
+			p, err := a.pgSecretPath(conn, kind)
+			if err != nil {
+				return err
+			}
 			if pw == "" {
 				_ = os.Remove(p)
 				continue

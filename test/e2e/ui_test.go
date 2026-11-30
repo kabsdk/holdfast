@@ -3,6 +3,7 @@ package e2e
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"strconv"
 	"strings"
@@ -74,12 +75,30 @@ func jsErrors(ctx context.Context) func() []string {
 // action per page is carried out for real, against the real server, restic and S3.
 func TestUIPages(t *testing.T) {
 	src := smallSource(t)
+	// A folder the second backup no longer has, and one of more than 1 000 entries whose new one comes after the first
+	// 1 000: a find's links must still open both (below).
+	must(t, os.MkdirAll(src+"/gone", 0o755))
+	must(t, os.WriteFile(src+"/gone/inner.txt", []byte("inner\n"), 0o644))
+	must(t, os.MkdirAll(src+"/many", 0o755))
+	for i := range 1001 {
+		must(t, os.WriteFile(fmt.Sprintf("%s/many/f%04d.txt", src, i), nil, 0o644))
+	}
+	// A folder past the first 1 000 entries of many that gains a file, and a file that becomes a folder, then goes.
+	must(t, os.MkdirAll(src+"/many/zz-dir", 0o755))
+	must(t, os.WriteFile(src+"/many/zz-dir/keep.txt", []byte("keep\n"), 0o644))
+	must(t, os.WriteFile(src+"/swap", []byte("a file at first\n"), 0o644))
 	e := newEnvWith(t, envOpts{OIDC: true})
 	const web = "web01.example.com"
 	// A short retention, so that every save trips R101 and the UI's accept is used below.
 	e.startAgent(web, e.addHost(web, "system", "--path", src, "--daily", "02:00", "--keep-daily", "7d", "--keep-last", "3"))
 	e.waitProgress(web, "first_backup_done", 2*time.Minute)
 	must(t, os.WriteFile(src+"/later.txt", []byte("a second version\n"), 0o644))
+	must(t, os.RemoveAll(src+"/gone"))
+	must(t, os.WriteFile(src+"/many/zz-new.txt", []byte("new\n"), 0o644))
+	must(t, os.WriteFile(src+"/many/zz-dir/deep.txt", []byte("deep\n"), 0o644))
+	must(t, os.Remove(src+"/swap"))
+	must(t, os.MkdirAll(src+"/swap", 0o755))
+	must(t, os.WriteFile(src+"/swap/in.txt", []byte("a folder now\n"), 0o644))
 	e.cli("job", "run", web, "system")
 	waitFor(t, "a second snapshot", 2*time.Minute, func() bool { return len(e.snapshotIDs(web)) >= 2 })
 	snaps := e.snapshotIDs(web)
@@ -325,6 +344,47 @@ func TestUIPages(t *testing.T) {
 	setField(`.findfile form input`, "LATER.TXT")
 	run(t, ctx, "find LATER.TXT, ignoring case", chromedp.Click(`.findfile form button:not(.link)`, chromedp.ByQuery))
 	waitFor(t, "LATER.TXT found, ignoring case", 60*time.Second, func() bool { return strings.Contains(foundText(), "later.txt") })
+	// Show: where it was added. later.txt came in a snapshot after the job's first.
+	var shown bool
+	run(t, ctx, "Show where it was added", chromedp.Evaluate(`(() => { const s = document.querySelector('.findopts select'); s.value = 'added';
+		s.dispatchEvent(new Event('change', {bubbles: true})); return true; })()`, &shown))
+	run(t, ctx, "find where LATER.TXT was added", chromedp.Click(`.findfile form button:not(.link)`, chromedp.ByQuery))
+	waitFor(t, "later.txt under Added in", 60*time.Second, func() bool {
+		f := foundText()
+		return strings.Contains(f, "Added in") && strings.Contains(f, "later.txt")
+	})
+	// Its links open what it found, shown alone in the snapshot's tree: zz-new.txt, past its folder's first 1 000
+	// entries, and inner.txt, removed with its folder.
+	marked := func(name, cls string) func() bool {
+		return func() bool {
+			var n int
+			_ = chromedp.Run(ctx, chromedp.Evaluate(`[...document.querySelectorAll('.trow')].filter((r) => r.textContent.includes(`+strconv.Quote(name)+`) && r.querySelector('.chg.`+cls+`')).length`, &n))
+			return n == 1
+		}
+	}
+	findAndOpen := func(name, show string) {
+		t.Helper()
+		var ok bool
+		run(t, ctx, "Show "+show, chromedp.Evaluate(`(() => { const s = document.querySelector('.findopts select'); s.value = `+strconv.Quote(show)+`;
+			s.dispatchEvent(new Event('change', {bubbles: true})); return true; })()`, &ok))
+		setField(`.findfile form input`, name)
+		run(t, ctx, "find "+name, chromedp.Click(`.findfile form button:not(.link)`, chromedp.ByQuery))
+		waitFor(t, name+" found", 60*time.Second, func() bool { return strings.Contains(foundText(), name) })
+		run(t, ctx, "its link", chromedp.Evaluate(`document.querySelector('.findfile table.found tbody a').click()`, nil))
+	}
+	findAndOpen("zz-new.txt", "added")
+	waitFor(t, "zz-new.txt marked new, past its folder's first 1 000", 30*time.Second, marked("zz-new.txt", "add"))
+	// deep.txt is in zz-dir, which only its metadata changed in, past many's first 1 000: the folder shows for it.
+	open(t, ctx, "#/agents/"+web+"/jobs/system/calendar")
+	waitText(t, ctx, "Find a file")
+	clickText(t, ctx, "button", "Options")
+	findAndOpen("deep.txt", "added")
+	waitFor(t, "deep.txt marked new, in a folder past its parent's first 1 000", 30*time.Second, marked("deep.txt", "add"))
+	open(t, ctx, "#/agents/"+web+"/jobs/system/calendar")
+	waitText(t, ctx, "Find a file")
+	clickText(t, ctx, "button", "Options")
+	findAndOpen("inner.txt", "removed")
+	waitFor(t, "inner.txt marked removed, in its removed folder", 30*time.Second, marked("inner.txt", "del"))
 	var ic []struct{ Matches []struct{ Path string } }
 	must(t, json.Unmarshal(e.cli("snapshot", "find", web, "LATER.TXT", "--ignore-case", "--oldest", "2026-01-01"), &ic))
 	if len(ic) == 0 || !strings.HasSuffix(ic[0].Matches[0].Path, "later.txt") {
@@ -367,6 +427,20 @@ func TestUIPages(t *testing.T) {
 	})
 	clickText(t, ctx, "button", "Only changes")
 	waitText(t, ctx, "later.txt")
+	// Each count shows or hides its kind: + alone leaves later.txt, and no other mark, in the tree.
+	run(t, ctx, "the + count", chromedp.Click(`.chgs button.chg.add`, chromedp.ByQuery))
+	waitFor(t, "only the new files marked", 30*time.Second, func() bool {
+		var other, added int
+		_ = chromedp.Run(ctx, chromedp.Evaluate(`[...document.querySelectorAll('.trow .chg')].filter((c) => !c.classList.contains('add')).length`, &other),
+			chromedp.Evaluate(`document.querySelectorAll('.trow .chg.add').length`, &added))
+		return other == 0 && added >= 1
+	})
+	var pressed string
+	run(t, ctx, "the + count again", chromedp.Click(`.chgs button.chg.add`, chromedp.ByQuery),
+		chromedp.Evaluate(`document.querySelector('.chgs button.chg.add').getAttribute('aria-pressed')`, &pressed))
+	if pressed != "false" {
+		t.Fatalf("a second click on the + count must show every change again: aria-pressed %q", pressed)
+	}
 	// The same search box, above the tree: its matches open in the tree.
 	waitText(t, ctx, "Find in this snapshot")
 	run(t, ctx, "find in this snapshot", chromedp.SendKeys(`.findfile form input`, "later.txt", chromedp.ByQuery), chromedp.Click(`.findfile form button:not(.link)`, chromedp.ByQuery))
@@ -465,6 +539,48 @@ func TestUIPages(t *testing.T) {
 	if timeFields != 0 {
 		t.Fatal("the rollback page asks for a time; it lists what to bring back")
 	}
+
+	// The API's times are ordered as they fall, to the nanosecond and across zones, which their strings are not: the
+	// snapshots before this one, and the comparison a find's link names, depend on it.
+	var order string
+	run(t, ctx, "cmpTime", chromedp.Evaluate(`import('/lib.js').then(({ cmpTime }) => [
+		['2026-11-29T08:20:00Z', '2026-11-29T08:20:00.5Z'], ['2026-11-29T08:20:00.123456Z', '2026-11-29T08:20:00.123457Z'],
+		['2026-11-29T09:20:00+01:00', '2026-11-29T08:20:00Z'], ['2026-11-29T08:20:01Z', '2026-11-29T08:20:00.999999999Z'],
+	].map(([a, b]) => Math.sign(cmpTime(a, b))).join(','))`, &order, func(p *runtime.EvaluateParams) *runtime.EvaluateParams { return p.WithAwaitPromise(true) }))
+	if order != "-1,-1,0,1" {
+		t.Fatalf("cmpTime orders the times %s, want -1,-1,0,1", order)
+	}
+
+	// swap, a folder since the second backup, is a file in one more and gone in the next: removed as a file against the
+	// one, as a folder against the one before. The older snapshot's listing is its own for each comparison, so the
+	// folder opens after switching from the file.
+	backup := func(what string) {
+		n := len(e.snapshotIDs(web))
+		e.cli("job", "run", web, "system")
+		waitFor(t, what, 2*time.Minute, func() bool { return len(e.snapshotIDs(web)) > n })
+	}
+	must(t, os.RemoveAll(src+"/swap"))
+	must(t, os.WriteFile(src+"/swap", []byte("a file again\n"), 0o644))
+	backup("a snapshot with swap a file")
+	must(t, os.Remove(src+"/swap"))
+	backup("a snapshot without swap")
+	three := e.snapshotIDs(web) // without swap, swap a file, swap a folder
+	swap := func(js string) func() bool {
+		return func() bool {
+			var ok bool
+			_ = chromedp.Run(ctx, chromedp.Evaluate(`(() => { const r = [...document.querySelectorAll('.trow')].find((r) => /^swap\/?$/.test(r.querySelector('.tname > span:not(.tpad):not(.inside)')?.textContent || ''));
+				return !!r && (`+js+`); })()`, &ok))
+			return ok
+		}
+	}
+	open(t, ctx, "#/agents/"+web+"/snapshots/"+three[0]+"/files?against="+three[1])
+	waitFor(t, "swap removed as a file, with its metadata from the snapshot before", 60*time.Second,
+		swap(`!!r.querySelector('.chg.del') && !r.querySelector('.twist') && r.querySelector('.tmeta').textContent.trim() !== ''`))
+	run(t, ctx, "compare with the one before that", chromedp.Evaluate(`(() => { const s = document.querySelector('.treebar select'); s.value = `+strconv.Quote(three[2])+`;
+		s.dispatchEvent(new Event('change', {bubbles: true})); return true; })()`, nil))
+	waitFor(t, "swap removed as a folder, which opens", 60*time.Second, swap(`!!r.querySelector('.chg.del') && !!r.querySelector('.twist')`))
+	run(t, ctx, "open swap", chromedp.Evaluate(`[...document.querySelectorAll('.trow .twist')].find((b) => /swap$/.test(b.getAttribute('aria-label'))).click()`, nil))
+	waitFor(t, "in.txt removed with swap", 30*time.Second, marked("in.txt", "del"))
 
 	// Add agent, with no S3 key (decision 041): the enrollment code and the install command. Its name need not be an
 	// FQDN (decision 056).

@@ -216,7 +216,7 @@ case "$*" in
 *"key add --new-password-file "*)
   [ -e $D/key-add-fails ] && { echo "Fatal: unable to create lock in backend: repository is already locked" >&2; exit 1; }
   f=${*##*--new-password-file }; np=$(cat "$f"); printf %s "$np" > $D/keys/$(idof "$np"); exit 0 ;;
-*"key remove "*) id=${*##*key remove }; [ "$(cat $D/keys/$id)" = "$pw" ] && exit 1; rm -f $D/keys/$id; exit 0 ;;
+*"key remove -- "*) id=${*##*key remove -- }; [ "$(cat $D/keys/$id)" = "$pw" ] && exit 1; rm -f $D/keys/$id; exit 0 ;;
 *init*) mkdir -p $D/keys; printf %s "$pw" > $D/keys/$(idof "$pw"); exit 0 ;;
 esac
 exit 0

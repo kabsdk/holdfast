@@ -50,6 +50,29 @@ replaces it under the same name and tag, `v0.1-dev`, and installs as an upgrade 
   always with a reason, in primary, off-site or both; Prune now; rolling a repository back from S3 versions, picking
   what was deleted or overwritten to bring back, while the gateway holds the agent's writes; restoring onto another
   host.
+- **A snapshot's changes by kind, and where a file was added or removed.** On a snapshot's Files, each count beside
+  Only changes (**+** new, **−** removed, **M** changed, **U** metadata, **T** type) shows or hides its kind, alone or
+  with others; the API and `holdfast snapshot changes` take `only`/`--only` (`added`, `removed`, `content_changed`,
+  `metadata_changed`, `type_changed`), and their counts stay of every change. Find a file's Options → Show finds
+  **where it was added** or **where it was removed** (`only=added|removed`, `holdfast snapshot find --only`): each
+  snapshot of a job against the one before it, from the same one `restic find`. A removed file shows the last snapshot
+  that held it; one already in a job's oldest snapshot is marked first backup, or oldest kept when older ones are
+  gone. It compares the snapshots that were in the repository while it ran, bringing the catalogue to them first
+  (never back from a later refresh's listing), with the same one before as Changes, and takes no `--snapshot`,
+  `--oldest` or `--newest`. Its links open the snapshot with only that change shown, against the snapshot it compared
+  with; a job's oldest snapshot opens as it is. In Only changes, a removed folder opens, with its entries' metadata
+  from the snapshot it is compared with, and a change past a folder's first 1 000 entries shows, as does the folder
+  that holds it. Files finds the snapshots before one by their times to the nanosecond, not by comparing them as text.
+  Find a file is on the off-site job page too. An answer for an earlier choice in the UI no longer replaces the
+  current one.
+- **The agent checks the names the server sends** before it uses one in a file name or gives it to restic: a command's
+  ID must be a UUID, as the server makes them, a restore's snapshot ID hex, and a job's ID, a PostgreSQL connection's
+  name and a job's database ones the server can save. Holdfast puts `--` before every name it gives restic, so none is
+  ever taken for an option. Before, a server that was broken or taken over could make the agent, as root, write files
+  outside its own directories: a connection's password under a path and name the server chose, a command's file, or a
+  restore's source directory, which the agent then removed. A config or credentials holding such a name are refused
+  whole, and the agent keeps what it has; such a command is acknowledged, unless its ID holds a NUL, which the server
+  cannot have stored, and fails in the host's history.
 - **Holdfast enforces what it already promised** (decision 061). A run that prunes (the daily run, Run retention now,
   Prune now) first tests the storage as at enrollment and runs `restic check`; if the bucket no longer keeps old
   versions, a test cannot finish or cannot be tried (an upload with no version ID fails B006 and B009), or the check

@@ -199,13 +199,18 @@ func snapshotCmd() *cobra.Command {
 
 	var against string
 	var changesPage int
+	var changesOnly []string
 	changes := &cobra.Command{Use: "changes <agent> <snapshot>", Short: "What changed since the previous snapshot of its job, or since --against", Args: cobra.ExactArgs(2), RunE: func(_ *cobra.Command, a []string) error {
 		q := url.Values{"page": {strconv.Itoa(changesPage)}}
 		if against != "" {
 			q.Set("against", against)
 		}
+		if len(changesOnly) > 0 {
+			q.Set("only", strings.Join(changesOnly, ","))
+		}
 		var v struct {
 			Snapshot, Against                  string
+			Only                               []string
 			Added, Removed, Total, Page, Pages int
 			Content                            int `json:"content_changed"`
 			Metadata                           int `json:"metadata_changed"`
@@ -220,8 +225,12 @@ func snapshotCmd() *cobra.Command {
 			printJSON(raw)
 			return nil
 		}
-		fmt.Printf("%.8s against %.8s: %d added, %d removed, %d content changed, %d metadata changed, %d type changed\n\n",
+		fmt.Printf("%.8s against %.8s: %d added, %d removed, %d content changed, %d metadata changed, %d type changed\n",
 			v.Snapshot, v.Against, v.Added, v.Removed, v.Content, v.Metadata, v.TypeChanged)
+		if len(v.Only) > 0 {
+			fmt.Printf("only %s: %d\n", strings.Join(v.Only, ", "), v.Total)
+		}
+		fmt.Println()
 		for _, ch := range v.Changes {
 			fmt.Printf("%s  %s\n", ch.Modifier, ch.Path)
 		}
@@ -232,20 +241,28 @@ func snapshotCmd() *cobra.Command {
 	}}
 	changes.Flags().StringVar(&against, "against", "", "compare with this older snapshot")
 	changes.Flags().IntVar(&changesPage, "page", 1, "page of 1000 changes")
+	changes.Flags().StringSliceVar(&changesOnly, "only", nil, "only these kinds of change: added, removed, content_changed, metadata_changed, type_changed (comma-separated or repeated)")
 	c.AddCommand(changes)
 
-	var findIn, oldest, newest, findZone string
+	var findIn, oldest, newest, findZone, findOnly string
 	var ignoreCase bool
 	find := &cobra.Command{Use: "find <agent> <pattern>", Short: "Find a file in all of an agent's snapshots, or in one (--snapshot)",
 		Long: `Find a file by its name in all of an agent's snapshots, or in one, as restic find does: names and metadata, never
 contents. The pattern is a name, such as nginx.conf, or a glob: * any characters, ? one, [ab] one of them, ** any
-number of folders, and a path ending in / a folder. Regular expressions do not work: restic has none.`,
+number of folders, and a path ending in / a folder. Regular expressions do not work: restic has none.
+
+--only added or --only removed shows where the matches were added or removed instead: each snapshot of a job
+against the one before it. A match in a job's oldest snapshot counts as added there, in its first backup, or, when
+older snapshots are gone, then or before.`,
 		Args: cobra.ExactArgs(2), RunE: func(_ *cobra.Command, a []string) error {
 			var found []struct {
-				ShortID string    `json:"short_id"`
-				Time    time.Time `json:"time"`
-				JobID   string    `json:"job_id"`
-				Matches []node
+				ShortID        string    `json:"short_id"`
+				Time           time.Time `json:"time"`
+				JobID          string    `json:"job_id"`
+				Matches        []node
+				AgainstShortID string `json:"against_short_id"`
+				FirstBackup    bool   `json:"first_backup"`
+				OlderGone      bool   `json:"older_gone"`
 			}
 			q := url.Values{"pattern": {a[1]}}
 			if findIn != "" {
@@ -253,6 +270,9 @@ number of folders, and a path ending in / a folder. Regular expressions do not w
 			}
 			if ignoreCase {
 				q.Set("ignore_case", "1")
+			}
+			if findOnly != "" {
+				q.Set("only", findOnly)
 			}
 			if oldest != "" || newest != "" {
 				q.Set("oldest", oldest)
@@ -271,10 +291,34 @@ number of folders, and a path ending in / a folder. Regular expressions do not w
 				return nil
 			}
 			w := table()
-			fmt.Fprintln(w, "SNAPSHOT\tTIME\tJOB\tSIZE\tMODIFIED\tPATH")
-			for _, f := range found {
-				for _, m := range f.Matches {
-					fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", f.ShortID, f.Time.Local().Format("2006-01-02 15:04"), f.JobID, human(m.Size), m.MTime.Local().Format("2006-01-02 15:04"), m.Path)
+			when := func(t time.Time) string { return t.Local().Format("2006-01-02 15:04") }
+			switch findOnly {
+			case "removed":
+				fmt.Fprintln(w, "REMOVED IN\tTIME\tJOB\tLAST IN\tSIZE\tMODIFIED\tPATH")
+				for _, f := range found {
+					for _, m := range f.Matches {
+						fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", f.ShortID, when(f.Time), f.JobID, f.AgainstShortID, human(m.Size), when(m.MTime), m.Path)
+					}
+				}
+			case "added":
+				fmt.Fprintln(w, "ADDED IN\tTIME\tJOB\tNOTE\tSIZE\tMODIFIED\tPATH")
+				for _, f := range found {
+					note := "-"
+					if f.FirstBackup {
+						note = "first backup"
+					} else if f.OlderGone {
+						note = "oldest kept"
+					}
+					for _, m := range f.Matches {
+						fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", f.ShortID, when(f.Time), f.JobID, note, human(m.Size), when(m.MTime), m.Path)
+					}
+				}
+			default:
+				fmt.Fprintln(w, "SNAPSHOT\tTIME\tJOB\tSIZE\tMODIFIED\tPATH")
+				for _, f := range found {
+					for _, m := range f.Matches {
+						fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", f.ShortID, when(f.Time), f.JobID, human(m.Size), when(m.MTime), m.Path)
+					}
 				}
 			}
 			return w.Flush()
@@ -284,6 +328,7 @@ number of folders, and a path ending in / a folder. Regular expressions do not w
 	find.Flags().StringVar(&oldest, "oldest", "", "files modified on or after this day, YYYY-MM-DD")
 	find.Flags().StringVar(&newest, "newest", "", "files modified on or before this day, YYYY-MM-DD")
 	find.Flags().StringVar(&findZone, "tz", "", "the time zone the days are in, such as Europe/Copenhagen (default: this machine's)")
+	find.Flags().StringVar(&findOnly, "only", "", "added or removed: where the matches were added or removed, instead of every snapshot that holds them")
 	c.AddCommand(find)
 	return c
 }

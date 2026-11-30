@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/kabsdk/holdfast/internal/restic"
 )
 
@@ -96,6 +98,81 @@ func TestSnapshotCatalogueAndReads(t *testing.T) {
 	must(t, json.Unmarshal(e.cli("snapshot", "find", fqdn, "a.txt"), &found))
 	if len(found) != 2 {
 		t.Fatalf("find a.txt: %+v", found)
+	}
+
+	// Some kinds of change only: the counts stay of every change; a kind that is not one is refused.
+	var only struct {
+		Only    []string
+		Added   int
+		Total   int
+		Changes []struct{ Path, Modifier string }
+	}
+	must(t, json.Unmarshal(e.cli("snapshot", "changes", fqdn, newest.ShortID, "--only", "removed,content_changed"), &only))
+	if only.Total != 2 || len(only.Changes) != 2 || only.Added != 1 || strings.Join(only.Only, ",") != "removed,content_changed" {
+		t.Fatalf("changes --only removed,content_changed: %+v", only)
+	}
+	for _, c := range only.Changes {
+		if c.Modifier != "-" && c.Modifier != "M" {
+			t.Fatalf("changes --only removed,content_changed listed %s %s", c.Modifier, c.Path)
+		}
+	}
+	if out, err := e.cliErr("snapshot", "changes", fqdn, newest.ShortID, "--only", "changed"); err == nil || !strings.Contains(string(out), "is not a kind of change") {
+		t.Fatalf("changes --only changed must be refused: %v %s", err, out)
+	}
+
+	// Where a file was removed, and where added: each snapshot of the job against the one before it. b.txt went in
+	// the newest, and was last in the older; c.txt came in the newest; the others were in the job's first backup.
+	type changedIn struct {
+		ShortID        string `json:"short_id"`
+		Change         string
+		AgainstShortID string `json:"against_short_id"`
+		FirstBackup    bool   `json:"first_backup"`
+		Matches        []struct{ Path string }
+	}
+	var removed, added []changedIn
+	must(t, json.Unmarshal(e.cli("snapshot", "find", fqdn, "*.txt", "--only", "removed"), &removed))
+	if len(removed) != 1 || removed[0].ShortID != newest.ShortID || removed[0].AgainstShortID != older.ShortID || removed[0].Change != "removed" ||
+		len(removed[0].Matches) != 1 || removed[0].Matches[0].Path != filepath.Join(src, "sub", "b.txt") {
+		t.Fatalf("find *.txt --only removed: %+v", removed)
+	}
+	must(t, json.Unmarshal(e.cli("snapshot", "find", fqdn, "*.txt", "--only", "added"), &added))
+	where := map[string]string{}
+	for _, f := range added {
+		for _, m := range f.Matches {
+			where[filepath.Base(m.Path)] = f.ShortID + map[bool]string{true: " first backup"}[f.FirstBackup]
+		}
+	}
+	want := map[string]string{"c.txt": newest.ShortID, "a.txt": older.ShortID + " first backup", "b.txt": older.ShortID + " first backup",
+		"meta.txt": older.ShortID + " first backup"}
+	if len(where) != len(want) {
+		t.Fatalf("find *.txt --only added: %v, want %v", where, want)
+	}
+	for k, v := range want {
+		if where[k] != v {
+			t.Fatalf("find *.txt --only added: %v, want %v", where, want)
+		}
+	}
+	// A tombstone for a snapshot that is in the repository (one that came back, say) is cleared by the find, which
+	// compares the snapshots restic searched: a.txt is not added in the newest, as if the older one had none.
+	conn, err := pgx.Connect(context.Background(), e.dsn)
+	must(t, err)
+	_, err = conn.Exec(context.Background(), `UPDATE snapshots SET gone_at = now() WHERE fqdn = $1 AND id = $2`, fqdn, older.ID)
+	must(t, err)
+	_ = conn.Close(context.Background())
+	var again []changedIn
+	must(t, json.Unmarshal(e.cli("snapshot", "find", fqdn, "a.txt", "--only", "added"), &again))
+	if len(again) != 1 || again[0].ShortID != older.ShortID || !again[0].FirstBackup {
+		t.Fatalf("find a.txt --only added with a stale tombstone for %s: %+v", older.ShortID, again)
+	}
+	var live []catSnapshot
+	must(t, json.Unmarshal(e.cli("snapshot", "list", fqdn), &live))
+	if len(live) != 2 {
+		t.Fatalf("the find must bring the catalogue back to the repository: %d snapshots", len(live))
+	}
+	for _, bad := range [][]string{{"--only", "changed"}, {"--only", "removed", "--snapshot", newest.ShortID}, {"--only", "added", "--oldest", "2026-01-01"}} {
+		if out, err := e.cliErr(append([]string{"snapshot", "find", fqdn, "*.txt"}, bad...)...); err == nil {
+			t.Fatalf("find %v must be refused: %s", bad, out)
+		}
 	}
 
 	// A backup made by hand on the host, through the gateway with the agent's certificate: shown, and alerted, but

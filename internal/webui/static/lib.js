@@ -40,22 +40,25 @@ export const offsiteLink = (...parts) => '#/offsite/' + parts.map((p) => enc(p))
 // usePoll loads data, and again every interval while the page is open (no live push).
 export function usePoll(load, deps, interval = 10000) {
   const [state, setState] = useState({ data: null, error: null, loading: true });
-  const alive = useRef(true);
+  // epoch moves on when deps change and when the page goes: an answer asked for before that is dropped, in whatever
+  // order the answers come back, so a slow answer for an earlier choice never replaces the current one.
+  const epoch = useRef(0);
   const run = useCallback(async () => {
+    const mine = epoch.current;
     try {
       const data = await load();
-      if (alive.current) setState({ data, error: null, loading: false });
+      if (mine === epoch.current) setState({ data, error: null, loading: false });
     } catch (err) {
-      if (alive.current) setState((s) => ({ data: s.data, error: err, loading: false }));
+      if (mine === epoch.current) setState((s) => ({ data: s.data, error: err, loading: false }));
     }
   }, deps);
   useEffect(() => {
-    alive.current = true;
+    epoch.current++;
     setState({ data: null, error: null, loading: true });
     run();
     const t = interval ? setInterval(run, interval) : null;
     return () => {
-      alive.current = false;
+      epoch.current++;
       if (t) clearInterval(t);
     };
   }, [run]);
@@ -95,6 +98,18 @@ export function fmtTime(t) {
   const d = new Date(t);
   if (isNaN(d) || d.getFullYear() < 2000) return '—';
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+// cmpTime orders two of the API's times (RFC 3339, to the nanosecond, in any zone) as they fall: below 0 when a is
+// earlier. A Date keeps milliseconds only, and the strings sort wrongly across zones or with a fraction ("…:00.5Z"
+// before "…:00Z").
+export function cmpTime(a, b) {
+  const key = (t) => {
+    const m = /^(.*T\d\d:\d\d:\d\d)(?:\.(\d+))?(Z|[+-]\d\d:\d\d)$/.exec(t || '');
+    return m ? [Date.parse(m[1] + m[3]), (m[2] || '').padEnd(9, '0')] : [Date.parse(t), ''];
+  };
+  const [x, xf] = key(a), [y, yf] = key(b);
+  return x !== y ? x - y : xf < yf ? -1 : xf > yf ? 1 : 0;
 }
 
 export function fmtDay(t) {

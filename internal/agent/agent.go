@@ -132,10 +132,14 @@ func (a *Agent) load() {
 		var hc proto.HostConfig
 		// A cached config that does not match its own hash was edited by hand: report it as drift by
 		// treating it as absent, so the server sends the right one again.
-		if json.Unmarshal(b, &hc) == nil && hc.ComputeSHA256() == hc.SHA256 {
-			a.hc = &hc
-		} else {
+		// One with a name the server could not have saved came from an agent that did not check names: the same.
+		switch {
+		case json.Unmarshal(b, &hc) != nil || hc.ComputeSHA256() != hc.SHA256:
 			a.log.Warn("cached config does not match its hash; ignoring it until the server sends it again")
+		case checkConfig(hc) != nil:
+			a.log.Warn("cached config holds a name the agent refuses; ignoring it until the server sends it again", "err", checkConfig(hc))
+		default:
+			a.hc = &hc
 		}
 	}
 	if b, err := os.ReadFile(a.path("credentials.version")); err == nil {
@@ -494,6 +498,10 @@ func (a *Agent) pollOnce(ctx context.Context, wait time.Duration) error {
 }
 
 func (a *Agent) applyCredentials(c proto.Credentials) error {
+	// Refused whole, before anything is written: the agent keeps the credentials it has.
+	if err := checkCredentials(c); err != nil {
+		return fmt.Errorf("refused the server's credentials: %w", err)
+	}
 	if err := writeFileAtomic(filepath.Join(a.cfg.CredentialsDir, "repo.pass"), []byte(c.RepoPassword), 0o600); err != nil {
 		return err
 	}
@@ -552,6 +560,9 @@ func (a *Agent) applyConfig(hc proto.HostConfig) error {
 	if hc.ComputeSHA256() != hc.SHA256 {
 		return errors.New("the server sent a config that does not match its own hash")
 	}
+	if err := checkConfig(hc); err != nil {
+		return fmt.Errorf("refused the server's config: %w", err)
+	}
 	b, _ := json.MarshalIndent(hc, "", "  ")
 	if err := writeFileAtomic(a.path("config.json"), b, 0o600); err != nil {
 		return err
@@ -571,8 +582,28 @@ func (a *Agent) queueCommand(c proto.Command) {
 		a.toAck = append(a.toAck, c.ID)
 		return
 	}
+	// A command whose ID the server cannot have made is not stored, as its ID names its file. It is acknowledged, so
+	// the server stops sending it, and failed, so the host's history shows it.
+	p, err := fileIn(a.path("commands"), c.ID+".json")
+	if err == nil {
+		err = validCommandID(c.ID)
+	}
+	if err != nil {
+		a.log.Error("refused a command from the server", "err", err)
+		// The server keeps its commands in PostgreSQL, which stores no NUL in text: an ID with one was never stored
+		// there, and acknowledging it would make the server refuse the whole poll, and every one after it.
+		if !strings.ContainsRune(c.ID, 0) {
+			a.toAck = append(a.toAck, c.ID)
+		}
+		// The same holds for an event: one holding a NUL would be refused, and sent again, for ever.
+		noNUL := func(s string) string { return strings.ReplaceAll(s, "\x00", "�") }
+		now := a.now().UTC()
+		a.spool(proto.Event{Kind: noNUL(c.Kind), JobID: noNUL(c.JobID), CommandID: noNUL(c.ID), Status: proto.StatusFailed,
+			Started: now, Finished: now, Error: "refused by this host: " + err.Error()})
+		return
+	}
 	b, _ := json.Marshal(c)
-	if err := writeFileAtomic(filepath.Join(a.path("commands"), c.ID+".json"), b, 0o600); err != nil {
+	if err := writeFileAtomic(p, b, 0o600); err != nil {
 		a.log.Error("storing command", "err", err)
 		return
 	}
@@ -838,7 +869,8 @@ func (a *Agent) nextCommand(onlyControl bool) (proto.Command, bool) {
 		p := filepath.Join(a.path("commands"), e.Name())
 		b, err := os.ReadFile(p)
 		var c proto.Command
-		if err != nil || json.Unmarshal(b, &c) != nil {
+		// queueCommand names each file after its command's ID, which finishCommand removes it by.
+		if err != nil || json.Unmarshal(b, &c) != nil || e.Name() != c.ID+".json" {
 			_ = os.Remove(p)
 			continue
 		}
@@ -851,7 +883,9 @@ func (a *Agent) nextCommand(onlyControl bool) (proto.Command, bool) {
 }
 
 func (a *Agent) finishCommand(id string) {
-	_ = os.Remove(filepath.Join(a.path("commands"), id+".json"))
+	if p, err := fileIn(a.path("commands"), id+".json"); err == nil {
+		_ = os.Remove(p)
+	}
 	a.mu.Lock()
 	a.done[id] = a.now()
 	for k, t := range a.done { // remember a week of command IDs

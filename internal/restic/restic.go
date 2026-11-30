@@ -412,7 +412,7 @@ type Node struct {
 
 // Ls lists one directory of a snapshot: its direct children, not the directory itself and not deeper.
 func (r Runner) Ls(ctx context.Context, snapshot, dir string) ([]Node, error) {
-	out, err := r.run(ctx, "ls", "--json", "--long", snapshot, dir)
+	out, err := r.run(ctx, "ls", "--json", "--long", "--", snapshot, dir)
 	if err != nil {
 		return nil, err
 	}
@@ -459,7 +459,7 @@ type DiffStats struct {
 
 // Diff compares two snapshots, metadata changes included (spec §5.3).
 func (r Runner) Diff(ctx context.Context, from, to string) ([]Change, DiffStats, error) {
-	out, err := r.run(ctx, "diff", "--json", "--metadata", from, to)
+	out, err := r.run(ctx, "diff", "--json", "--metadata", "--", from, to)
 	if err != nil {
 		return nil, DiffStats{}, err
 	}
@@ -574,7 +574,7 @@ func (r Runner) AddKey(ctx context.Context, newPasswordFile string) (string, err
 
 // RemoveKey removes one password from the repository. restic refuses to remove the key that opened it.
 func (r Runner) RemoveKey(ctx context.Context, id string) error {
-	_, err := r.run(ctx, "key", "remove", id)
+	_, err := r.run(ctx, "key", "remove", "--", id)
 	return err
 }
 
@@ -649,11 +649,11 @@ func (r Runner) Unlock(ctx context.Context) (string, error) {
 // Restore restores a snapshot into target, keeping metadata. --sparse keeps holes in sparse files and
 // --verify re-reads what was restored. M1 uses it only in tests; restores through the agent are M2.
 func (r Runner) Restore(ctx context.Context, snapshot, target string, include []string) error {
-	args := []string{"restore", snapshot, "--target", target, "--sparse", "--verify"}
+	args := []string{"restore", "--target", target, "--sparse", "--verify"}
 	for _, inc := range include {
 		args = append(args, "--include", inc)
 	}
-	_, err := r.run(ctx, args...)
+	_, err := r.run(ctx, append(args, "--", snapshot)...)
 	return err
 }
 
@@ -774,7 +774,7 @@ type RestoreSummary struct {
 // RestoreWith restores a snapshot, keeping metadata: --sparse keeps holes, and --verify re-reads what was
 // written. A dry run writes nothing and reports what would be restored.
 func (r Runner) RestoreWith(ctx context.Context, snapshot string, o RestoreOptions) (RestoreSummary, error) {
-	args := []string{"restore", snapshot, "--target", o.Target, "--json"}
+	args := []string{"restore", "--target", o.Target, "--json"}
 	if o.DryRun {
 		args = append(args, "--dry-run")
 	} else {
@@ -792,7 +792,7 @@ func (r Runner) RestoreWith(ctx context.Context, snapshot string, o RestoreOptio
 	for _, x := range o.ExcludeXattr {
 		args = append(args, "--exclude-xattr", x)
 	}
-	out, err := r.run(ctx, args...)
+	out, err := r.run(ctx, append(args, "--", snapshot)...)
 	var sum RestoreSummary
 	found := false
 	_ = eachJSONLine(out, func(line []byte) error {
@@ -817,7 +817,7 @@ func (r Runner) RestoreWith(ctx context.Context, snapshot string, o RestoreOptio
 // (decision 055). Nothing is written to disk. A dump that meets a stale lock runs once more after restic unlock removed
 // it (staleLocks): restic takes its lock before it writes anything, so w has had nothing yet.
 func (r Runner) Dump(ctx context.Context, snapshot, path string, w io.Writer) error {
-	args := []string{"dump", snapshot, path}
+	args := []string{"dump", "--", snapshot, path}
 	err := r.exec(ctx, w, args...)
 	if r.staleLocks(ctx, args, err) {
 		err = r.exec(ctx, w, args...)
@@ -827,7 +827,7 @@ func (r Runner) Dump(ctx context.Context, snapshot, path string, w io.Writer) er
 
 // SnapshotInfo returns one snapshot.
 func (r Runner) SnapshotInfo(ctx context.Context, id string) (Snapshot, error) {
-	out, err := r.run(ctx, "snapshots", "--json", id)
+	out, err := r.run(ctx, "snapshots", "--json", "--", id)
 	if err != nil {
 		return Snapshot{}, err
 	}

@@ -256,6 +256,12 @@ dl.facts.head { margin: .3rem 0 .4rem; }
 .chg.del { background: var(--err-bg); color: var(--err); }
 .chg.type { background: #ece7fb; color: #5b3fb3; }
 .inside { font-size: 11.5px; color: var(--muted); margin-left: .4rem; }
+/* The marks' counts over a snapshot's tree: each turns its changes on or off. */
+.chgs { display: inline-flex; flex-wrap: wrap; gap: .35rem; }
+button.chg { border: 1px solid transparent; cursor: pointer; line-height: 1.5; }
+button.chg:hover, button.chg.on { border-color: currentColor; }
+button.chg:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.chgs.picked button.chg:not(.on) { opacity: .5; }
 @keyframes dayflash { from { background: #fff3c4; } to { background: transparent; } }
 button.cell { cursor: pointer; }
 button.cell:hover, button.cell:focus-visible { outline: 2px solid var(--text); outline-offset: 1px; }

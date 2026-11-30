@@ -1,4 +1,4 @@
-import { html, useState, useEffect, useRef, useMemo, usePoll, useAction, link, fmtTime, fmtDay, bytes, can, ErrorBox, Loading, Menu, isPG, dbIcon, dumpFile, folderIcon, SiteTag, browserZone } from '../lib.js';
+import { html, useState, useEffect, useRef, useMemo, usePoll, useAction, link, fmtTime, fmtDay, cmpTime, bytes, can, ErrorBox, Loading, Menu, isPG, dbIcon, dumpFile, folderIcon, SiteTag, browserZone } from '../lib.js';
 import { DateField, rangeProblem } from '../datefield.js';
 import { api } from '../api.js';
 import { Restore, PGRestore, DeleteDialog, EVERYTHING, onlyThis } from './restore.js';
@@ -36,19 +36,21 @@ function FindHelp() {
 // under Options restic find's own: Ignore case, and the days files were modified, in Holdfast's date field. A wrong
 // day turns its field red, says why, and turns Find off; the server checks the same, in the same words. onFind gets
 // the query; what it finds is the caller's to show, under the box.
-export function FindBox({ title, placeholder, busy, onFind, onClear, cls, children }) {
+export function FindBox({ title, placeholder, busy, onFind, onClear, cls, children, changes }) {
   const [text, setText] = useState('');
   const [opts, setOpts] = useState(false);
   const [ic, setIc] = useState(false);
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
-  const range = rangeProblem(from, to);
-  const set = [ic, from.trim(), to.trim()].filter(Boolean).length;
+  const [show, setShow] = useState('');
+  const dated = !(changes && show); // the days are for the snapshots that hold it
+  const range = dated ? rangeProblem(from, to) : { msg: '', bad: {} };
+  const set = [ic, changes && show, dated && from.trim(), dated && to.trim()].filter(Boolean).length;
   const go = (e) => {
     e.preventDefault();
     if (text.trim().length < 2 || range.msg) return;
-    const f = from.trim(), t = to.trim();
-    onFind({ pattern: text.trim(), ignore_case: ic || undefined, oldest: f || undefined, newest: t || undefined, tz: f || t ? browserZone() : undefined }, text.trim());
+    const f = dated ? from.trim() : '', t = dated ? to.trim() : '';
+    onFind({ pattern: text.trim(), ignore_case: ic || undefined, oldest: f || undefined, newest: t || undefined, tz: f || t ? browserZone() : undefined, only: (changes && show) || undefined }, text.trim());
   };
   return html`<div class=${'panel findfile' + (cls ? ' ' + cls : '')}>
     <form class="row" style="align-items:center" onSubmit=${go}>
@@ -60,9 +62,11 @@ export function FindBox({ title, placeholder, busy, onFind, onClear, cls, childr
     </form>
     ${opts && html`<div class="findopts">
       <label style="display:inline-flex;gap:.35rem;align-items:center"><input type="checkbox" checked=${ic} onChange=${(e) => setIc(e.target.checked)} /> Ignore case</label>
-      <span style="display:inline-flex;gap:.4rem;align-items:center;flex-wrap:wrap">Modified from
+      ${changes && html`<label style="display:inline-flex;gap:.4rem;align-items:center">Show <select value=${show} onChange=${(e) => setShow(e.target.value)}>
+        <option value="">snapshots that hold it</option><option value="added">where it was added</option><option value="removed">where it was removed</option></select></label>`}
+      ${dated && html`<span style="display:inline-flex;gap:.4rem;align-items:center;flex-wrap:wrap">Modified from
         <${DateField} label="Modified from" value=${from} onChange=${setFrom} max=${range.bad.to ? '' : to.trim()} maxWhy="after To" bad=${range.bad.from} />
-        to <${DateField} label="Modified to" value=${to} onChange=${setTo} min=${range.bad.from ? '' : from.trim()} minWhy="before From" bad=${range.bad.to} /></span>
+        to <${DateField} label="Modified to" value=${to} onChange=${setTo} min=${range.bad.from ? '' : from.trim()} minWhy="before From" bad=${range.bad.to} /></span>`}
       ${range.msg && html`<span class="datemsg errtext small-text" role="alert">${range.msg}</span>`}
     </div>`}
     ${children}
@@ -72,13 +76,27 @@ export function FindBox({ title, placeholder, busy, onFind, onClear, cls, childr
 // FindFile is the search box at the top of a job's page, over all the agent's snapshots, showing the job's matches.
 export function FindFile({ fqdn, job }) {
   const [text, setText] = useState('');
+  const [mode, setMode] = useState(''); // '', added or removed: what the find was asked to show
   const act = useAction();
   const found = (act.done || []).filter((f) => !job || f.job_id === job);
-  return html`<${FindBox} title="Find a file" placeholder="A name or pattern in any snapshot, e.g. nginx.conf or *.yaml" busy=${act.busy}
-      onFind=${(query, t) => { setText(t); act.run(() => api.find(fqdn, query)); }} onClear=${() => act.reset()}>
+  // A snapshot's folder; with a change, shown alone against the snapshot the find compared it with.
+  const at = (id, p, only, against) => link('agents', fqdn, 'snapshots', id) + '/files?path=' + encodeURIComponent(p.slice(0, p.lastIndexOf('/')) || '/')
+    + (only ? '&only=' + only : '') + (against ? '&against=' + against : '');
+  return html`<${FindBox} title="Find a file" placeholder="A name or pattern in any snapshot, e.g. nginx.conf or *.yaml" busy=${act.busy} changes=${true}
+      onFind=${(query, t) => { setText(t); setMode(query.only || ''); act.run(() => api.find(fqdn, query)); }} onClear=${() => act.reset()}>
     <${ErrorBox} error=${act.error} />
     ${act.busy && html`<${Loading} what="every snapshot" />`}
-    ${act.done && (found.length === 0 ? html`<p class="muted">No file matching “${text}” in any snapshot${job ? ' of this job' : ''}.</p>` : html`<table class="found">
+    ${act.done && (found.length === 0 ? html`<p class="muted">${mode ? `No file matching “${text}” was ${mode} in any snapshot${job ? ' of this job' : ''}.` : `No file matching “${text}” in any snapshot${job ? ' of this job' : ''}.`}</p>`
+      : mode ? html`<table class="found">
+      <thead><tr><th>Path</th><th>${mode === 'removed' ? 'Removed in' : 'Added in'}</th>${mode === 'removed' && html`<th>Last in</th>`}<th>Size</th><th>Owner · mode</th><th>Modified</th></tr></thead>
+      <tbody>${found.flatMap((f) => f.matches.map((m) => html`<tr>
+        <td class="mono">${m.path}</td>
+        <td><a class="mono" href=${at(f.snapshot, m.path, f.against ? mode : '', f.against)}>${f.short_id}</a> · ${fmtTime(f.time)}${f.first_backup ? html` <span class="muted" data-tip="The job's first snapshot: it was in the first backup">· first backup</span>`
+          : f.older_gone ? html` <span class="muted" data-tip="Older snapshots of this job are deleted: it was added then or before">· oldest kept</span>` : ''}</td>
+        ${mode === 'removed' && html`<td><a class="mono" href=${at(f.against, m.path)}>${f.against_short_id}</a> · ${fmtTime(f.against_time)}</td>`}
+        <td>${bytes(m.size)}</td><td>${m.user || m.uid} · ${m.permissions}</td><td>${fmtTime(m.mtime)}</td>
+      </tr>`))}</tbody></table>`
+      : html`<table class="found">
       <thead><tr><th>Path</th><th>Snapshot</th><th>Size</th><th>Owner · mode</th><th>Modified</th></tr></thead>
       <tbody>${found.flatMap((f) => f.matches.map((m) => html`<tr>
         <td class="mono">${m.path}</td>
@@ -101,97 +119,137 @@ const CHANGE = {
   U: ['meta', 'U metadata', 'only its metadata changed: mode, owner or times'],
   T: ['type', 'T type', 'its type changed, such as a file that is a symlink now'],
 };
+// What the API calls each mark, in a count and in ?only=; and what clicking its count shows.
+const ONLY = { '+': 'added', '-': 'removed', M: 'content_changed', U: 'metadata_changed', T: 'type_changed' };
+const MARK_OF = Object.fromEntries(Object.entries(ONLY).map(([m, w]) => [w, m]));
+const WHAT = { '+': 'the new files', '-': 'the removed files', M: 'the files whose content changed',
+  U: 'the files whose metadata alone changed', T: 'the files whose type changed' };
 const MAX_CHANGE_PAGES = 10; // the first 10 000 changes mark the tree
 const trimSlash = (p) => (p.length > 1 && p.endsWith('/') ? p.slice(0, -1) : p);
 const parentOf = (p) => p.slice(0, p.lastIndexOf('/')) || '/';
 const childOf = (dir, name) => (dir === '/' ? '/' + name : dir + '/' + name);
 
 // loadChanges reads restic diff's marks against an older snapshot, a page of 1 000 at a time.
-async function loadChanges(fqdn, id, against) {
-  const first = await api.changes(fqdn, id, against, 1);
+async function loadChanges(fqdn, id, against, only) {
+  const first = await api.changes(fqdn, id, against, 1, only);
   let all = first.changes;
-  for (let p = 2; p <= Math.min(first.pages, MAX_CHANGE_PAGES); p++) all = all.concat((await api.changes(fqdn, id, against, p)).changes);
+  for (let p = 2; p <= Math.min(first.pages, MAX_CHANGE_PAGES); p++) all = all.concat((await api.changes(fqdn, id, against, p, only)).changes);
   return { ...first, changes: all, capped: first.pages > MAX_CHANGE_PAGES };
 }
 
 function FileTree({ fqdn, snap, host, older, onRestoreOnly }) {
-  const start = new URLSearchParams(location.hash.split('?')[1] || '').get('path');
+  const params = new URLSearchParams(location.hash.split('?')[1] || '');
+  const start = params.get('path');
+  // ?only= and ?against= from a find's link: its marks, against the snapshot it compared with.
+  const startKinds = new Set(older.length ? (params.get('only') || '').split(',').map((w) => MARK_OF[w]).filter(Boolean) : []);
+  const startAgainst = older.find((s) => s.id === params.get('against'))?.id;
   const [open, setOpen] = useState(() => {
     const s = new Set(['/']);
     [...(snap.paths || []), ...(start ? [start] : [])].forEach((p) => { for (let x = trimSlash(p); x !== '/'; x = parentOf(x)) s.add(x); });
     return s;
   });
   const [dirs, setDirs] = useState({}); // folder → its entries as far as read
-  const [before, setBefore] = useState({}); // folder → its entries in the older snapshot, for what was removed
+  const [before, setBefore] = useState({}); // older snapshot + folder → its entries there, for what was removed
   const asked = useRef(new Set());
-  const [only, setOnly] = useState(false);
-  const [against, setAgainst] = useState(older[0]?.id || '');
+  const [only, setOnly] = useState(startKinds.size > 0);
+  const [kinds, setKinds] = useState(startKinds); // the marks shown, each on or off; none: every change
+  const sel = [...kinds].sort().join(',');
+  const [against, setAgainst] = useState(startAgainst || older[0]?.id || '');
   const ch = usePoll(() => (against ? loadChanges(fqdn, snap.id, against) : Promise.resolve(null)), [fqdn, snap.id, against], 0);
+  // Past the first 10 000 changes, the shown marks' changes are asked for on their own: the server filters them (?only=).
+  const capped = !!ch.data?.capped;
+  const chk = usePoll(() => (kinds.size && capped ? loadChanges(fqdn, snap.id, against, [...kinds].map((m) => ONLY[m]).join(',')) : Promise.resolve(null)), [fqdn, snap.id, against, sel, capped], 0);
+  const filtered = kinds.size > 0 && capped; // the tree shows chk's answer, not ch's
+  const list = (filtered ? chk.data?.changes : ch.data?.changes) || [];
+  const shownChanges = kinds.size ? list.filter((c) => kinds.has(c.modifier)) : list;
   const [q, setQ] = useState('');
   const find = useAction();
   const [diffAt, setDiffAt] = useState(null);
   const mayRestore = can(host, 'restore.new_dir');
-  // The marks by path, how many changed below each folder, and what each folder lost.
+  // The marks by path, how many changed below each folder, what each folder lost, the names in each folder that
+  // changed or hold a change, and which of them are folders (restic diff ends a folder's path with /).
   const idx = useMemo(() => {
-    const marks = new Map(), inside = new Map(), removed = new Map();
-    (ch.data?.changes || []).forEach((c) => {
-      const p = trimSlash(c.path);
+    const marks = new Map(), inside = new Map(), removed = new Map(), named = new Map(), folders = new Set();
+    const name = (p) => p.slice(p.lastIndexOf('/') + 1);
+    shownChanges.forEach((c) => {
+      const p = trimSlash(c.path), d = parentOf(p);
       marks.set(p, c.modifier);
-      for (let d = parentOf(p); ; d = parentOf(d)) { inside.set(d, (inside.get(d) || 0) + 1); if (d === '/') break; }
-      if (c.modifier === '-') { const d = parentOf(p); removed.set(d, [...(removed.get(d) || []), p.slice(p.lastIndexOf('/') + 1)]); }
+      if (c.path.endsWith('/')) folders.add(p);
+      for (let x = d; ; x = parentOf(x)) { inside.set(x, (inside.get(x) || 0) + 1); if (x === '/') break; }
+      // The change, and each folder above it, so it shows even when a folder on the way is past its parent's first 1 000.
+      for (let x = p; x !== '/'; x = parentOf(x)) { const up = parentOf(x); named.set(up, (named.get(up) || new Set()).add(name(x))); }
+      if (c.modifier === '-') removed.set(d, [...(removed.get(d) || []), name(p)]);
     });
-    return { marks, inside, removed };
-  }, [ch.data]);
+    return { marks, inside, removed, named, folders };
+  }, [ch.data, chk.data, sel]);
   const read = (p, page = 1) => {
     asked.current.add(p + '#' + page);
     api.files(fqdn, snap.id, p, page).then(
       (d) => setDirs((m) => ({ ...m, [p]: { ...d, entries: page > 1 && m[p] ? m[p].entries.concat(d.entries) : d.entries } })),
       (err) => setDirs((m) => ({ ...m, [p]: { error: err, entries: [] } })));
   };
-  // Open folders are read once; a folder that lost entries is read in the older snapshot too, for their metadata.
+  // Open folders are read once; a folder that lost entries is read in the older snapshot too, for their metadata. A
+  // removed folder is not in this snapshot: its entries are all removed ones, read in the older snapshot only.
   useEffect(() => {
-    open.forEach((p) => { if (!asked.current.has(p + '#1')) read(p); });
+    open.forEach((p) => { if (idx.marks.get(p) !== '-' && !asked.current.has(p + '#1')) read(p); });
     if (against) idx.removed.forEach((_, d) => {
-      if (open.has(d) && !asked.current.has('before:' + d)) {
-        asked.current.add('before:' + d);
-        api.files(fqdn, against, d, 1).then((x) => setBefore((m) => ({ ...m, [d]: x.entries })), () => {});
+      const k = against + ':' + d;
+      if (open.has(d) && !asked.current.has('before:' + k)) {
+        asked.current.add('before:' + k);
+        api.files(fqdn, against, d, 1).then((x) => setBefore((m) => ({ ...m, [k]: x.entries })), () => {});
       }
     });
   });
   const toggle = (p) => { const s = new Set(open); if (s.has(p)) s.delete(p); else s.add(p); setOpen(s); };
-  const showOnly = () => {
-    // The folders with changes open, the shallowest first, at most 30 at once.
-    const add = [...idx.inside.keys()].sort((x, y) => x.split('/').length - y.split('/').length).slice(0, 30);
+  const showOnly = (ks = new Set()) => {
+    // The folders with changes (of those marks) open, the shallowest first, at most 30 at once.
+    const dirs = new Set();
+    list.filter((c) => !ks.size || ks.has(c.modifier)).forEach((c) => { for (let d = parentOf(trimSlash(c.path)); ; d = parentOf(d)) { dirs.add(d); if (d === '/') break; } });
+    const add = [...dirs].sort((x, y) => x.split('/').length - y.split('/').length).slice(0, 30);
     setOpen(new Set([...open, ...add]));
     setOnly(true);
+    setKinds(ks);
   };
+  // A mark's count turns its changes on or off; with none on, every change shows.
+  const toggleKind = (k) => { const ks = new Set(only ? kinds : []); if (ks.has(k)) ks.delete(k); else ks.add(k); showOnly(ks); };
+  // Opened from a find's link with ?only=: its folders open once the marks are read.
+  const opened = useRef(false);
+  useEffect(() => { if (startKinds.size && ch.data && !opened.current) { opened.current = true; showOnly(startKinds); } }, [ch.data]);
+  // Past 10 000 changes, the marks' own list comes after the click: its folders open when it does.
+  useEffect(() => { if (chk.data && only) showOnly(kinds); }, [chk.data]);
   const expandAll = () => setOpen(new Set([...open, ...Object.values(dirs).flatMap((d) => (d.entries || []).filter((n) => n.type === 'dir').map((n) => n.path))].slice(0, 400)));
   const rows = [];
-  const walk = (dir, depth) => {
-    const d = dirs[dir];
+  const walk = (dir, depth, removedDir = false) => {
+    const d = removedDir ? { entries: [], page: 1, pages: 1 } : dirs[dir];
     if (!d) { rows.push({ note: 'Reading the folder…', depth }); return; }
     if (d.error) { rows.push({ error: d.error, depth }); return; }
     const here = new Set(d.entries.map((n) => n.name));
-    const gone = (idx.removed.get(dir) || []).filter((name) => !here.has(name)).map((name) => {
-      const old = (before[dir] || []).find((x) => x.name === name);
-      return { ...(old || { name, type: '' }), name, path: childOf(dir, name), gone: true };
+    // Changed entries not among those read: the removed ones, from the older snapshot; and in Only changes, the ones
+    // past the folder's first 1 000, which it shows without reading the rest.
+    const extra = [...(idx.named.get(dir) || [])].filter((name) => !here.has(name) && (only || idx.marks.get(childOf(dir, name)) === '-')).map((name) => {
+      const p = childOf(dir, name), gone = idx.marks.get(p) === '-';
+      const old = gone ? (before[against + ':' + dir] || []).find((x) => x.name === name) : null;
+      return { ...(old || { name, type: idx.folders.has(p) || idx.inside.has(p) ? 'dir' : '' }), name, path: p, gone };
     });
-    const list = [...d.entries, ...gone].sort((x, y) => (x.name < y.name ? -1 : x.name > y.name ? 1 : 0));
+    const list = [...d.entries, ...extra].sort((x, y) => (x.name < y.name ? -1 : x.name > y.name ? 1 : 0));
     list.forEach((n) => {
       const mark = idx.marks.get(n.path);
-      const isDir = n.type === 'dir' && !n.gone;
+      const isDir = n.type === 'dir';
       if (only && !mark && !(isDir && idx.inside.get(n.path))) return;
       const isOpen = isDir && open.has(n.path);
       rows.push({ n, mark, depth, isDir, isOpen });
       if (n.path === diffAt) rows.push({ diff: n.path, depth });
-      if (isOpen) walk(n.path, depth + 1);
+      if (isOpen) walk(n.path, depth + 1, !!n.gone);
     });
     if (!only && d.page < d.pages) rows.push({ more: d.total - d.entries.length, dir, page: d.page, depth });
   };
   walk('/', 0);
   const found = (find.done || []).flatMap((f) => f.matches || []);
   const cd = ch.data;
-  const chip = (k, n) => n > 0 && html`<span class=${'chg ' + CHANGE[k][0]}>${CHANGE[k][1].split(' ')[0]} ${n}</span>`;
+  const shownData = filtered ? chk.data : cd; // the answer the tree shows, for its limit
+  const tipFor = (k) => (kinds.has(k) ? (kinds.size === 1 ? 'Show every change again' : 'Hide ' + WHAT[k]) : (kinds.size ? 'Show ' + WHAT[k] + ' too' : 'Show only ' + WHAT[k]));
+  const chip = (k, n) => n > 0 && html`<button type="button" class=${'chg ' + CHANGE[k][0] + (kinds.has(k) ? ' on' : '')} aria-pressed=${kinds.has(k) ? 'true' : 'false'}
+    data-tip=${tipFor(k)} onClick=${() => toggleKind(k)}>${CHANGE[k][1].split(' ')[0]} ${n}</button>`;
   const row = ({ n, mark, depth, isDir, isOpen, path }) => html`<div class=${'trow' + (n.gone ? ' gone' : '')} key=${n.path}>
     <span class="tname" style=${`padding-left:${depth * 18}px`}>
       ${isDir ? html`<button type="button" class="twist" aria-expanded=${isOpen ? 'true' : 'false'} aria-label=${(isOpen ? 'Close ' : 'Open ') + n.path} onClick=${() => toggle(n.path)}>${isOpen ? '▾' : '▸'}</button>${folderIcon(13)}` : html`<span class="tpad"></span>`}
@@ -211,16 +269,17 @@ function FileTree({ fqdn, snap, host, older, onRestoreOnly }) {
     <//>
     <section class="list">
     <div class="treebar">
-      <span class="seg"><button type="button" class=${only ? '' : 'on'} onClick=${() => setOnly(false)}>All files</button><button type="button" class=${only ? 'on' : ''} disabled=${!cd} onClick=${showOnly}>Only changes${cd ? html` <b>${cd.total}</b>` : ''}</button></span>
+      <span class="seg"><button type="button" class=${only ? '' : 'on'} onClick=${() => { setOnly(false); setKinds(new Set()); }}>All files</button><button type="button" class=${only ? 'on' : ''} disabled=${!cd} onClick=${() => showOnly()}>Only changes${cd ? html` <b>${cd.total}</b>` : ''}</button></span>
       <button type="button" class="link" onClick=${expandAll}>Expand all</button><button type="button" class="link" onClick=${() => setOpen(new Set(['/']))}>Collapse all</button>
       <span class="muted row" style="margin-left:auto;gap:.35rem">${older.length ? html`Changes against
         <select value=${against} onChange=${(e) => setAgainst(e.target.value)} aria-label="The older snapshot to compare with">
           ${older.map((s, i) => html`<option value=${s.id}>${s.short_id} · ${fmtTime(s.time)}${i === 0 ? ' (the one before)' : ''}</option>`)}</select>
-        ${cd && html`${chip('+', cd.added)}${chip('-', cd.removed)}${chip('M', cd.content_changed)}${chip('U', cd.metadata_changed)}${chip('T', cd.type_changed)}${cd.total === 0 ? 'nothing changed' : ''}`}`
+        ${cd && html`<span class=${'chgs' + (kinds.size ? ' picked' : '')}>${chip('+', cd.added)}${chip('-', cd.removed)}${chip('M', cd.content_changed)}${chip('U', cd.metadata_changed)}${chip('T', cd.type_changed)}</span>${cd.total === 0 ? 'nothing changed' : ''}`}`
         : 'The job’s first snapshot: nothing to compare it with.'}</span>
     </div>
-    <${ErrorBox} error=${ch.error || find.error} />
-    ${cd?.capped && html`<div class="banner info">The first ${(MAX_CHANGE_PAGES * 1000).toLocaleString('en')} of ${cd.total.toLocaleString('en')} changes are marked; <code>holdfast snapshot changes</code> lists them all.</div>`}
+    <${ErrorBox} error=${ch.error || (filtered && chk.error) || find.error} />
+    ${filtered && !chk.data && !chk.error && html`<${Loading} what="those changes" />`}
+    ${shownData?.capped && html`<div class="banner info">The first ${(MAX_CHANGE_PAGES * 1000).toLocaleString('en')} of ${shownData.total.toLocaleString('en')} ${filtered ? 'shown ' : ''}changes are marked; <code>holdfast snapshot changes${filtered ? ' --only ' + [...kinds].map((m) => ONLY[m]).join(',') : ''}</code> lists them all.</div>`}
     <div class="scrollx"><div style="min-width:840px">
       <div class="trow head"><span>Name</span><span>Change</span><span>Mode</span><span>Owner</span><span style="text-align:right">Size</span><span>Modified</span><span></span></div>
       ${find.done ? html`
@@ -307,7 +366,7 @@ export function Snapshot({ fqdn, id, tab, vault, hosts, settings }) {
   // A removed PostgreSQL job's dumps still restore into a database: the snapshot list carries what the job was.
   const job = h.jobs.find((j) => j.id === snap.job_id) || (snap.postgresql ? { id: snap.job_id, engine: 'postgresql', postgresql: snap.postgresql, removed: true } : undefined);
   const pg = isPG(job);
-  const older = all.data.filter((s) => s.job_id === snap.job_id && !s.gone_at && s.time < snap.time);
+  const older = all.data.filter((s) => s.job_id === snap.job_id && !s.gone_at && cmpTime(s.time, snap.time) < 0);
   const base = link('agents', fqdn, 'snapshots', snap.id);
   const t = tab === 'changes' ? 'files' : tab; // Changes is part of Files now; its old address opens Files
   const mayDelete = can(h, 'snapshot.delete');

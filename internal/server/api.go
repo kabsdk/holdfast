@@ -206,7 +206,7 @@ func (s *Server) apiFiles(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) apiChanges(w http.ResponseWriter, r *http.Request) {
 	n, _ := strconv.Atoi(r.URL.Query().Get("page"))
-	v, err := s.Changes(r.Context(), r.PathValue("fqdn"), r.PathValue("id"), r.URL.Query().Get("against"), n)
+	v, err := s.Changes(r.Context(), r.PathValue("fqdn"), r.PathValue("id"), r.URL.Query().Get("against"), r.URL.Query()["only"], n)
 	if err != nil {
 		apiError(w, err)
 		return
@@ -216,7 +216,7 @@ func (s *Server) apiChanges(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) apiFind(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	in := FindInput{Pattern: q.Get("pattern"), Snapshot: q.Get("snapshot"), Oldest: q.Get("oldest"), Newest: q.Get("newest"), Zone: q.Get("tz")}
+	in := FindInput{Pattern: q.Get("pattern"), Snapshot: q.Get("snapshot"), Oldest: q.Get("oldest"), Newest: q.Get("newest"), Zone: q.Get("tz"), Only: q.Get("only")}
 	switch q.Get("ignore_case") {
 	case "", "0", "false":
 	case "1", "true":
