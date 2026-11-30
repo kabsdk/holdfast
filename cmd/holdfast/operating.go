@@ -16,7 +16,7 @@ import (
 
 func hostOperatingCmds() []*cobra.Command {
 	var rotateMsg string
-	rotate := &cobra.Command{Use: "rotate <agent>", Short: "After a compromise: the agent's certificate revoked at once, then a new repository password and a new enrollment code (docs/runbooks/compromised-host.md)",
+	rotate := &cobra.Command{Use: "rotate <agent>", Short: "After a compromise: the agent's certificate revoked at once, then a new repository password and a new enrollment code",
 		Args: cobra.ExactArgs(1), RunE: func(_ *cobra.Command, a []string) error {
 			var res struct {
 				Pending            bool        `json:"pending"`
@@ -63,7 +63,7 @@ func hostOperatingCmds() []*cobra.Command {
 
 	var confirm, msg string
 	var cancel bool
-	decommission := &cobra.Command{Use: "decommission <agent>", Short: "Admin: delete a removed host's repository after 7 days (--cancel stops it); needs --confirm <agent>",
+	decommission := &cobra.Command{Use: "decommission <agent>", Short: "Admin: delete a removed agent's repository after 7 days (--cancel stops it); needs --confirm <agent>",
 		Args: cobra.ExactArgs(1), RunE: func(_ *cobra.Command, a []string) error {
 			path := "/api/v1/agents/" + url.PathEscape(a[0]) + "/decommission"
 			if cancel {
@@ -95,7 +95,7 @@ func hostOperatingCmds() []*cobra.Command {
 				a[0], d.DueAt.Local().Format("2006-01-02 15:04"), a[0], a[0])
 			return nil
 		}}
-	decommission.Flags().StringVar(&confirm, "confirm", "", "the host's FQDN, typed to confirm")
+	decommission.Flags().StringVar(&confirm, "confirm", "", "the agent's name, typed to confirm")
 	decommission.Flags().StringVarP(&msg, "message", "m", "", "why, for the audit log")
 	decommission.Flags().BoolVar(&cancel, "cancel", false, "cancel a decommission that is still waiting")
 	return []*cobra.Command{rotate, decommission, rollbackCmd(), rollbacksCmd()}
@@ -182,7 +182,7 @@ func rollbackBy(by, actor string, overwritten bool) string {
 func rollbackCmd() *cobra.Command {
 	var to, confirm, msg string
 	var wait bool
-	c := &cobra.Command{Use: "rollback <agent> [--to <time>]", Short: "Admin: roll the host's repository back from S3's old versions; without --to it lists what was deleted or overwritten, without --confirm it only shows what would change",
+	c := &cobra.Command{Use: "rollback <agent> [--to <time>]", Short: "Admin: roll the agent's repository back from S3's old versions; without --to it lists what was deleted or overwritten, without --confirm it only shows what would change",
 		Args: cobra.ExactArgs(1), RunE: func(_ *cobra.Command, a []string) error {
 			if to == "" {
 				if confirm != "" {
@@ -282,7 +282,7 @@ func rollbackCmd() *cobra.Command {
 			return nil
 		}}
 	c.Flags().StringVar(&to, "to", "", "the time to roll back to, such as 2026-11-20T03:00:00Z or \"2026-11-20 03:00\" (local)")
-	c.Flags().StringVar(&confirm, "confirm", "", "the host's FQDN, typed to go ahead")
+	c.Flags().StringVar(&confirm, "confirm", "", "the agent's name, typed to go ahead")
 	c.Flags().BoolVar(&wait, "wait", false, "with --confirm: wait until it is done")
 	c.Flags().StringVarP(&msg, "message", "m", "", "why, for the audit log")
 	return c
@@ -316,7 +316,7 @@ func printRollback(r rollbackRow) {
 }
 
 func rollbacksCmd() *cobra.Command {
-	return &cobra.Command{Use: "rollbacks <agent>", Short: "A host's repository rollbacks", Args: cobra.ExactArgs(1), RunE: func(_ *cobra.Command, a []string) error {
+	return &cobra.Command{Use: "rollbacks <agent>", Short: "An agent's repository rollbacks", Args: cobra.ExactArgs(1), RunE: func(_ *cobra.Command, a []string) error {
 		var list []rollbackRow
 		raw, err := call("GET", "/api/v1/agents/"+url.PathEscape(a[0])+"/rollbacks", nil, &list)
 		if err != nil {

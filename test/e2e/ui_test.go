@@ -87,6 +87,8 @@ func TestUIPages(t *testing.T) {
 	must(t, os.MkdirAll(src+"/many/zz-dir", 0o755))
 	must(t, os.WriteFile(src+"/many/zz-dir/keep.txt", []byte("keep\n"), 0o644))
 	must(t, os.WriteFile(src+"/swap", []byte("a file at first\n"), 0o644))
+	// The longest size the tree writes, 1023.9 KiB: its Size column must hold it whole (below).
+	must(t, os.WriteFile(src+"/wide.bin", make([]byte, 1048474), 0o644))
 	e := newEnvWith(t, envOpts{OIDC: true})
 	const web = "web01.example.com"
 	// A short retention, so that every save trips R101 and the UI's accept is used below.
@@ -425,6 +427,29 @@ func TestUIPages(t *testing.T) {
 		_ = chromedp.Run(ctx, chromedp.Evaluate(`[...document.querySelectorAll('.trow')].filter((r) => r.textContent.includes('later.txt') && r.querySelector('.chg.add')).length`, &marked))
 		return marked == 1
 	})
+	// A size is never cut off: wide.bin's 1023.9 KiB fits its column, in the browser's monospace font.
+	var size struct {
+		Text string
+		Cut  bool
+	}
+	run(t, ctx, "wide.bin's size", chromedp.Evaluate(`(() => { const r = [...document.querySelectorAll('.trow')].find((r) => r.textContent.includes('wide.bin'));
+		const c = r.children[4]; return { text: c.textContent, cut: c.scrollWidth > c.clientWidth }; })()`, &size))
+	if size.Text != "1023.9 KiB" || size.Cut {
+		t.Fatalf("wide.bin's size %q is cut off: %v", size.Text, size.Cut)
+	}
+	// The largest sizes go on to PiB and EiB, so they fit too: 12 PiB, a size that rounds up to 1024.0 PiB, and the
+	// largest a uint64 holds, each written in wide.bin's cell.
+	var big string
+	run(t, ctx, "the largest sizes", chromedp.Evaluate(`import('/lib.js').then(({ bytes }) => {
+		const c = [...document.querySelectorAll('.trow')].find((r) => r.textContent.includes('wide.bin')).children[4];
+		const was = c.textContent;
+		const out = [12 * 2 ** 50, 1023.99 * 2 ** 50, 2 ** 64 - 1].map((n) => { c.textContent = bytes(n); return c.textContent + (c.scrollWidth > c.clientWidth ? ' (cut off)' : ''); });
+		c.textContent = was;
+		return out.join(', ');
+	})`, &big, func(p *runtime.EvaluateParams) *runtime.EvaluateParams { return p.WithAwaitPromise(true) }))
+	if big != "12.0 PiB, 1024.0 PiB, 16.0 EiB" {
+		t.Fatalf("the largest sizes are %s, want 12.0 PiB, 1024.0 PiB, 16.0 EiB, none cut off", big)
+	}
 	clickText(t, ctx, "button", "Only changes")
 	waitText(t, ctx, "later.txt")
 	// Each count shows or hides its kind: + alone leaves later.txt, and no other mark, in the tree.

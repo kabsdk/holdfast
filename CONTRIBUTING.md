@@ -51,7 +51,8 @@ time: the next one is brought up to date and tested again before it can merge.
 - **Tests.** Every feature comes with end-to-end tests against real restic and S3, in `test/e2e`.
 - **Documentation in the same pull request.** A change of behaviour updates [docs/spec.md](docs/spec.md) and the
   documentation site, [website/index.html](website/index.html), and adds a line under *Unreleased* in
-  [CHANGELOG.md](CHANGELOG.md).
+  [CHANGELOG.md](CHANGELOG.md). The manual's CLI reference is generated from the CLI: after changing a command or a
+  flag, `go test ./cmd/holdfast -run TestCLIReference -update` writes it, and the test fails until it is current.
 - **Decisions are recorded.** A new design decision gets a record, `docs/decisions/NNN-*.md`, with its reasons.
 - **Licences.** Holdfast is Apache-2.0. A dependency linked into a program or vendored into the UI must be under MIT,
   BSD, ISC, Apache-2.0 or MPL-2.0; `scripts/third-party-notices.sh` stops the package build otherwise.
@@ -73,4 +74,4 @@ A release with a version of its own:
 2. Run `scripts/release.sh <version>` on a clean `main`. It builds the packages and the collection at that version,
    tags the commit, and publishes them as a GitHub release.
 3. Set `next=` in `scripts/version.sh` and `version:` in `ansible/galaxy.yml` to the version after it, and update
-   the pinned collection URL in the README, `ansible/README.md` and `docs/install.md`.
+   the pinned collection URL in `ansible/README.md`, and the manual's link to that README's tag.

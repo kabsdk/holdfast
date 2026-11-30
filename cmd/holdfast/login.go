@@ -242,7 +242,7 @@ func logoutCmd() *cobra.Command {
 }
 
 func whoamiCmd() *cobra.Command {
-	return &cobra.Command{Use: "whoami", Short: "Who you are, and what you may do on which host", Args: cobra.NoArgs, RunE: func(*cobra.Command, []string) error {
+	return &cobra.Command{Use: "whoami", Short: "Who you are, and what you may do on which agent", Args: cobra.NoArgs, RunE: func(*cobra.Command, []string) error {
 		var me struct {
 			Name            string              `json:"name"`
 			Source          string              `json:"source"`

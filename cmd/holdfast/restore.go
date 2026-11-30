@@ -105,7 +105,7 @@ func restoreCmd() *cobra.Command {
 	c.Flags().BoolVar(&wait, "wait", false, "wait for the agent's result")
 	c.Flags().StringVar(&overwrite, "overwrite", "", "with --in-place or --to, for a file that exists already, restic's choice: always, if-changed, if-newer or never")
 	c.Flags().StringVarP(&msg, "message", "m", "", "why, for the audit log")
-	c.Flags().StringVar(&toHost, "to-host", "", "admin: restore onto this other host, which must allow it (agent.yaml restore.allow_other_hosts); it reads this host's repository through the gateway, for this restore only")
+	c.Flags().StringVar(&toHost, "to-host", "", "admin: restore onto this other agent, which must allow it (agent.yaml restore.allow_other_hosts); it reads this agent's repository through the gateway, for this restore only")
 	c.Flags().BoolVar(&fromOffsite, "from-offsite", false, "restore the off-site copy of the snapshot (holdfast offsite copies lists them)")
 	c.Flags().BoolVar(&toDatabase, "to-database", false, "PostgreSQL: restore the dump into a new database beside the original, named for you")
 	c.Flags().StringVar(&confirm, "confirm", "", "PostgreSQL, with --in-place: the database's name, which the restore replaces")
@@ -193,7 +193,7 @@ func printRestore(ev restoreEvent) {
 }
 
 func restoresCmd() *cobra.Command {
-	return &cobra.Command{Use: "restores", Short: "Every host's restores: queued, then finished", RunE: func(*cobra.Command, []string) error {
+	return &cobra.Command{Use: "restores", Short: "Every agent's restores: queued, then finished", RunE: func(*cobra.Command, []string) error {
 		var v struct {
 			Queued []struct {
 				ID, FQDN  string

@@ -54,7 +54,7 @@ Kubernetes volumes.
 ## Quick start
 
 Make a bucket with versioning and two keys at your S3 server
-([how](https://kabsdk.github.io/holdfast/#storage)), put the settings in `/root/holdfast.env`, and run, as root on
+([how](https://kabsdk.github.io/holdfast/#bucket)), put the settings in `/root/holdfast.env`, and run, as root on
 the server:
 
 ```sh
@@ -62,23 +62,9 @@ set -a; . /root/holdfast.env; set +a
 curl -sfL https://github.com/kabsdk/holdfast/releases/latest/download/install.sh | sh -s - server
 ```
 
-Then add an agent, under a name you choose. `agent add` prints the one line to run on that machine, which installs
-and enrolls the agent:
-
-```sh
-holdfast agent add web01.example.com
-holdfast job set web01.example.com system --path /etc --path /home
-```
-
-Or install everything with Ansible, with the same settings:
-
-```sh
-ansible-galaxy collection install https://github.com/kabsdk/holdfast/releases/download/v0.1-dev/kabsdk-holdfast-0.1-dev.tar.gz
-ansible-playbook -i inventory.yml kabsdk.holdfast.site
-```
-
-The [quick start](https://kabsdk.github.io/holdfast/#quickstart) walks through every step, and the
-[collection's guide](ansible/README.md) covers the inventory.
+Then `holdfast ui-login`, as root on the server, prints a one-time link into the web UI. There, **Add agent** gives
+the one line to run on each machine you back up. [Getting started](https://kabsdk.github.io/holdfast/#start) walks
+through every step.
 
 ## Requirements
 
@@ -91,10 +77,9 @@ The [quick start](https://kabsdk.github.io/holdfast/#quickstart) walks through e
 
 | | |
 | --- | --- |
-| [kabsdk.github.io/holdfast](https://kabsdk.github.io/holdfast/) | The guide: architecture, installation, use, operation, security, reference |
+| [kabsdk.github.io/holdfast](https://kabsdk.github.io/holdfast/) | The manual: security model, getting started, use, operation and recovery, reference |
 | [docs/spec.md](docs/spec.md) | The full behaviour specification |
 | [docs/decisions/](docs/decisions/) | Each design decision and its reasons |
-| [docs/runbooks/](docs/runbooks/) | Rebuilding the server, a compromised host, bare-metal recovery |
 | [ansible/README.md](ansible/README.md) | The Ansible collection `kabsdk.holdfast` |
 | [CHANGELOG.md](CHANGELOG.md) | What each release changed |
 

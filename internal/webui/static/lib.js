@@ -162,9 +162,11 @@ export function until(t) {
   return `in ${Math.round(s / 86400)} d`;
 }
 
+// bytes goes up to EiB: a size is a uint64, at most 16.0 EiB, so no size is longer than 10 characters, which the
+// tree's Size column fits.
 export function bytes(n) {
   if (n == null) return '—';
-  const u = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
+  const u = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB', 'EiB'];
   let i = 0;
   while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
   return (i ? n.toFixed(1) : n) + ' ' + u[i];

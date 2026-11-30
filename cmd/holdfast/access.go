@@ -21,7 +21,7 @@ type binding struct {
 }
 
 func accessCmd() *cobra.Command {
-	c := &cobra.Command{Use: "access", Short: "Role bindings and sessions (admins on every host)"}
+	c := &cobra.Command{Use: "access", Short: "Role bindings and sessions (admins on every agent)"}
 	c.AddCommand(&cobra.Command{Use: "list", Short: "The role bindings in force", Args: cobra.NoArgs, RunE: func(*cobra.Command, []string) error {
 		var v struct {
 			Revision int64     `json:"revision"`

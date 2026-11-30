@@ -45,7 +45,8 @@ replaces it under the same name and tag, `v0.1-dev`, and installs as an upgrade 
   restic find's Ignore case and modified days; a snapshot's **Files** as one tree with what changed against an older
   snapshot (`holdfast find --snapshot` finds a name in one snapshot); and a snapshot's **Restore** as a tree of ticks,
   restic's `--exclude` or `--include`, in one column. Lists share their columns, evenly spaced, nothing running into
-  the next; the breadcrumbs follow the side menu, every part a link; each retention tier is in its own unit.
+  the next; the tree's Size column holds every size whole, and sizes go on to PiB and EiB; the breadcrumbs follow the side menu,
+  every part a link; each retention tier is in its own unit.
 - Retention by time windows, decided by restic's `forget --dry-run`; checks with stable codes; deleting snapshots,
   always with a reason, in primary, off-site or both; Prune now; rolling a repository back from S3 versions, picking
   what was deleted or overwritten to bring back, while the gateway holds the agent's writes; restoring onto another
@@ -106,6 +107,12 @@ replaces it under the same name and tag, `v0.1-dev`, and installs as an upgrade 
 - Recovery of the server itself from one recovery file and the bucket.
 - Packages for Ubuntu, Debian and the Red Hat family on x86_64, the one-line installer `install.sh`, and the
   Ansible collection `kabsdk.holdfast`, whose agent role sets the PostgreSQL client in `agent.yaml`.
-- The documentation, at [kabsdk.github.io/holdfast](https://kabsdk.github.io/holdfast/).
+- The documentation, at [kabsdk.github.io/holdfast](https://kabsdk.github.io/holdfast/): one manual, half its former
+  length, in the order you need it. A **security model** sets out what Holdfast protects against and what it trusts,
+  what each part can do if compromised, and each choice made on purpose with its reason and its limits. **Getting
+  started** is one path from the bucket to a first backup, and **Using Holdfast** shows every task in the web UI. The
+  **CLI reference** is generated from the CLI, and a test keeps it current. Other systems (S3 servers, OIDC providers,
+  Kubernetes, Ansible) appear only as what Holdfast needs from them. The install, storage and alerting pages and the
+  runbooks are now part of the manual. The CLI's help says "agent" where it said "host".
 - Tested with restic 0.19.1, with PostgreSQL 16 and 17 as the server's database, and PostgreSQL jobs against
   PostgreSQL 18 with its own client and with the older client 16 (P001), and against PostgreSQL 16 with client 18.
