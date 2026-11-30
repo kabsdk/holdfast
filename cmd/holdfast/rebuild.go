@@ -37,7 +37,7 @@ func (e exportRecord) line() string {
 }
 
 func exportCmd() *cobra.Command {
-	c := &cobra.Command{Use: "export", Short: "The nightly export of the server's database to the bucket, which a new server is restored from (decision 040)"}
+	c := &cobra.Command{Use: "export", Short: "The nightly export of the server's database to the bucket, which a new server is restored from"}
 	c.AddCommand(&cobra.Command{Use: "list", Short: "The latest exports, and when the next is due", Args: cobra.NoArgs, RunE: func(*cobra.Command, []string) error {
 		var v struct {
 			On       bool           `json:"on"`
@@ -102,9 +102,9 @@ func exportCmd() *cobra.Command {
 func hostImportCmd() *cobra.Command {
 	var file, msg string
 	c := &cobra.Command{Use: "import <agent> --escrow-file <file>",
-		Short: "Add a host back from its decrypted escrow file, with its repository and password, when no export has it (admin)",
-		Long: "Add a host back from its escrow file, decrypted with the offline key (age -d -i key.txt escrow/<agent>.age), when the\n" +
-			"server was rebuilt without an export that has it. The repository stays; the password must open it. The host gets\n" +
+		Short: "Add an agent back from its decrypted escrow file, with its repository and password, when no export has it (admin)",
+		Long: "Add an agent back from its escrow file, decrypted with the offline key (age -d -i key.txt escrow/<agent>.age), when the\n" +
+			"server was rebuilt without an export that has it. The repository stays; the password must open it. The agent gets\n" +
 			"no job: set them again. --escrow-file - reads the file from stdin. Its contents are never printed.",
 		Args: cobra.ExactArgs(1), RunE: func(_ *cobra.Command, a []string) error {
 			if file == "" {
@@ -143,7 +143,7 @@ func hostImportCmd() *cobra.Command {
 			}
 			return nil
 		}}
-	c.Flags().StringVar(&file, "escrow-file", "", "the host's escrow file, decrypted; - for stdin")
+	c.Flags().StringVar(&file, "escrow-file", "", "the agent's escrow file, decrypted; - for stdin")
 	c.Flags().StringVarP(&msg, "message", "m", "", "revision message")
 	return c
 }

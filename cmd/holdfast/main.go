@@ -28,6 +28,13 @@ var (
 )
 
 func main() {
+	if err := newRoot().Execute(); err != nil {
+		os.Exit(1)
+	}
+}
+
+// newRoot builds the command tree. The manual's CLI reference is generated from it (reference.go).
+func newRoot() *cobra.Command {
 	root := &cobra.Command{Use: "holdfast", Short: "Holdfast command line (a client of the Holdfast API)", SilenceUsage: true,
 		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
 			if cmd.Name() == "login" || cmd.Name() == "logout" {
@@ -40,12 +47,10 @@ func main() {
 	root.PersistentFlags().StringVar(&socketPath, "socket", envOr("HOLDFAST_SOCKET", "/run/holdfast/api.sock"), "API socket of holdfast-server (root on the server)")
 	root.PersistentFlags().StringVar(&serverURL, "server", os.Getenv("HOLDFAST_SERVER"), "the server's URL, for holdfast login; later commands use the saved login")
 	root.PersistentFlags().BoolVar(&asJSON, "json", false, "print the API's JSON answer")
-	root.PersistentFlags().BoolVar(&useOffsite, "offsite", false, "act on the off-site copies: their hosts, retention, history and audit log")
+	root.PersistentFlags().BoolVar(&useOffsite, "offsite", false, "act on the off-site copies: their agents, retention, history and audit log")
 	root.AddCommand(statusCmd(), hostCmd(), jobCmd(), snapshotCmd(), restoreCmd(), restoresCmd(), searchCmd(), revisionCmd(), auditCmd(), checkCmd(), uiLoginCmd(), notifyCmd(),
 		pendingCmd(), prunesCmd(), retentionCmd(), pruneNowCmd(), loginCmd(), logoutCmd(), whoamiCmd(), accessCmd(), settingsCmd(), offsiteCmd(), exportCmd())
-	if err := root.Execute(); err != nil {
-		os.Exit(1)
-	}
+	return root
 }
 
 func envOr(k, d string) string {
@@ -254,7 +259,7 @@ func hostStatus(h hostView) string {
 func hostCmd() *cobra.Command {
 	c := &cobra.Command{Use: "agent", Short: "Agents: the machines and pods that back up, each with its own repository"}
 	c.AddCommand(connectionCmd())
-	c.AddCommand(&cobra.Command{Use: "list", Short: "List hosts", RunE: func(*cobra.Command, []string) error {
+	c.AddCommand(&cobra.Command{Use: "list", Short: "List agents", RunE: func(*cobra.Command, []string) error {
 		var hosts []hostView
 		raw, err := call("GET", "/api/v1/agents", nil, &hosts)
 		if err != nil {
@@ -275,7 +280,7 @@ func hostCmd() *cobra.Command {
 		}
 		return w.Flush()
 	}})
-	c.AddCommand(&cobra.Command{Use: "show <agent>", Short: "Show a host: agent, drift and jobs", Args: cobra.ExactArgs(1), RunE: func(_ *cobra.Command, a []string) error {
+	c.AddCommand(&cobra.Command{Use: "show <agent>", Short: "Show an agent: its state, drift and jobs", Args: cobra.ExactArgs(1), RunE: func(_ *cobra.Command, a []string) error {
 		var h hostView
 		raw, err := call("GET", "/api/v1/agents/"+url.PathEscape(a[0]), nil, &h)
 		if err != nil {
@@ -344,7 +349,7 @@ func hostCmd() *cobra.Command {
 		return w.Flush()
 	}})
 	var msg string
-	addCmd := &cobra.Command{Use: "add <agent>", Short: "Add a host (a new revision), and get the line that installs and enrolls its agent; then give it jobs with holdfast job set",
+	addCmd := &cobra.Command{Use: "add <agent>", Short: "Add an agent (a new revision), and get the line that installs and enrolls it; then give it jobs with holdfast job set",
 		Args: cobra.ExactArgs(1), RunE: func(_ *cobra.Command, a []string) error {
 			var res struct {
 				Revision   int64      `json:"revision"`
@@ -382,7 +387,7 @@ func hostCmd() *cobra.Command {
 		return nil
 	}})
 	var removeMsg string
-	removeHost := &cobra.Command{Use: "remove <agent>", Short: "Remove a host (a new revision): its agent stops, its repository stays; adding it again brings it back",
+	removeHost := &cobra.Command{Use: "remove <agent>", Short: "Remove an agent (a new revision): it stops backing up, its repository stays; adding it again brings it back",
 		Args: cobra.ExactArgs(1), RunE: func(_ *cobra.Command, a []string) error {
 			var res struct {
 				Revision int64 `json:"revision"`
@@ -416,7 +421,7 @@ func hostCmd() *cobra.Command {
 		fmt.Print(e.howTo())
 		return nil
 	}})
-	c.AddCommand(&cobra.Command{Use: "events <agent>", Short: "Recent runs on a host", Args: cobra.ExactArgs(1), RunE: func(_ *cobra.Command, a []string) error {
+	c.AddCommand(&cobra.Command{Use: "events <agent>", Short: "Recent runs on an agent", Args: cobra.ExactArgs(1), RunE: func(_ *cobra.Command, a []string) error {
 		var evs []eventRow
 		raw, err := call("GET", "/api/v1/agents/"+url.PathEscape(a[0])+"/events", nil, &evs)
 		if err != nil {
@@ -463,7 +468,7 @@ func hostCmd() *cobra.Command {
 func hostDaysCmd() *cobra.Command {
 	var days int
 	var zone string
-	cmd := &cobra.Command{Use: "days <agent>", Short: "Each job's backups on each of the last days (the host page's squares)", Args: cobra.ExactArgs(1),
+	cmd := &cobra.Command{Use: "days <agent>", Short: "Each job's backups on each of the last days (the agent page's squares)", Args: cobra.ExactArgs(1),
 		RunE: func(_ *cobra.Command, a []string) error {
 			if zone == "" {
 				zone = localZone()
@@ -1111,12 +1116,12 @@ func auditCmd() *cobra.Command {
 		}
 		return w.Flush()
 	}}
-	c.Flags().StringVar(&host, "host", "", "only this host")
+	c.Flags().StringVar(&host, "host", "", "only this agent")
 	return c
 }
 
 func checkCmd() *cobra.Command {
-	return &cobra.Command{Use: "check", Short: "Test every host's storage now, and ask each agent to check its repository", RunE: func(*cobra.Command, []string) error {
+	return &cobra.Command{Use: "check", Short: "Test every agent's storage now, and ask each agent to check its repository", RunE: func(*cobra.Command, []string) error {
 		var res []struct{ FQDN, Status, Error string }
 		raw, err := call("POST", "/api/v1/maintenance/check", nil, &res)
 		if err != nil {

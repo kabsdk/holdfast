@@ -10,8 +10,8 @@ import (
 
 // uiLoginCmd is root's way into the web UI: a one-time link from the root socket.
 func uiLoginCmd() *cobra.Command {
-	return &cobra.Command{Use: "ui-login", Short: "Root on the server: a one-time link into the web UI, valid 5 minutes, that logs you in as root, an admin on every host",
-		Long: "As root on the server, print a link that opens the web UI logged in as local:root, an admin on every host, for 12\n" +
+	return &cobra.Command{Use: "ui-login", Short: "Root on the server: a one-time link into the web UI, valid 5 minutes, that logs you in as root, an admin on every agent",
+		Long: "As root on the server, print a link that opens the web UI logged in as local:root, an admin on every agent, for 12\n" +
 			"hours. It works once, within 5 minutes. It is the web UI's login on a server without an identity provider, and\n" +
 			"the way in when the provider is down. It is audited, with the sudo user who asked for it.",
 		Args: cobra.NoArgs, RunE: func(*cobra.Command, []string) error {

@@ -15,8 +15,8 @@ import (
 // command does with --offsite.
 
 func offsiteCmd() *cobra.Command {
-	c := &cobra.Command{Use: "offsite", Short: "Off-site copies: a host's copies, and the off-site jobs' Exclude, Include and Match primary"}
-	c.AddCommand(&cobra.Command{Use: "copies <agent>", Short: "The off-site copies of a host, as last reported (for restore --from-offsite)",
+	c := &cobra.Command{Use: "offsite", Short: "Off-site copies: an agent's copies, and the off-site jobs' Exclude, Include and Match primary"}
+	c.AddCommand(&cobra.Command{Use: "copies <agent>", Short: "The off-site copies of an agent, as last reported (for restore --from-offsite)",
 		Args: cobra.ExactArgs(1), RunE: func(_ *cobra.Command, a []string) error {
 			var copies []struct {
 				ID       string    `json:"id"`

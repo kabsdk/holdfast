@@ -49,7 +49,7 @@ func human(n uint64) string {
 }
 
 func searchCmd() *cobra.Command {
-	return &cobra.Command{Use: "search <text>", Short: "Find hosts, jobs and snapshot IDs, including snapshots that are gone", Args: cobra.ExactArgs(1), RunE: func(_ *cobra.Command, a []string) error {
+	return &cobra.Command{Use: "search <text>", Short: "Find agents, jobs and snapshot IDs, including snapshots that are gone", Args: cobra.ExactArgs(1), RunE: func(_ *cobra.Command, a []string) error {
 		var res struct {
 			Hosts []string
 			Jobs  []struct {
@@ -94,7 +94,7 @@ func snapshotCmd() *cobra.Command {
 
 	var job, month, sortBy string
 	var all, refresh bool
-	list := &cobra.Command{Use: "list <agent>", Short: "A host's snapshots, newest first or what each added first", Args: cobra.ExactArgs(1), RunE: func(_ *cobra.Command, a []string) error {
+	list := &cobra.Command{Use: "list <agent>", Short: "An agent's snapshots, newest first or what each added first", Args: cobra.ExactArgs(1), RunE: func(_ *cobra.Command, a []string) error {
 		q := url.Values{}
 		if sortBy != "" {
 			q.Set("sort", sortBy)

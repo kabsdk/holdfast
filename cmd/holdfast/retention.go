@@ -49,7 +49,7 @@ func day(t *time.Time) string {
 }
 
 func pendingCmd() *cobra.Command {
-	return &cobra.Command{Use: "pending [agent]", Short: "What waits out the 7 days before it is forgotten; without a host, the retention cuts of every host", Args: cobra.MaximumNArgs(1), RunE: func(_ *cobra.Command, a []string) error {
+	return &cobra.Command{Use: "pending [agent]", Short: "What waits out the 7 days before it is forgotten; without an agent, the retention cuts of every agent", Args: cobra.MaximumNArgs(1), RunE: func(_ *cobra.Command, a []string) error {
 		if len(a) == 0 {
 			return retentionCuts()
 		}
@@ -319,7 +319,7 @@ func pruneNowCmd() *cobra.Command {
 			}
 			return startedOrWait(raw, res, wait, timeout, "Prune now")
 		}}
-	c.Flags().StringVar(&confirm, "confirm", "", "the host's short name, typed to confirm")
+	c.Flags().StringVar(&confirm, "confirm", "", "the agent's short name (up to the first dot), typed to confirm")
 	c.Flags().StringVarP(&msg, "reason", "m", "", "why, for the audit log: required with --confirm")
 	c.Flags().BoolVar(&wait, "wait", false, "wait for the run to finish")
 	c.Flags().DurationVar(&timeout, "timeout", time.Hour, "with --wait: how long to wait")
