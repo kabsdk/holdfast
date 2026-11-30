@@ -239,8 +239,8 @@ dl.facts.head { margin: .3rem 0 .4rem; }
 .seg button { border: 0; border-radius: 0; background: var(--panel); color: var(--text); padding: .25rem .7rem; font-size: 12.5px; }
 .seg button + button { border-left: 1px solid var(--line); }
 .seg button.on { background: var(--info-bg); color: var(--accent); font-weight: 600; }
-/* Size is as wide as the longest size bytes() writes, 1023.9 MiB, in the widest monospace fonts (Menlo, DejaVu Sans
-   Mono): 72px at 12px. */
+/* Size is as wide as the longest size bytes() writes, 10 characters such as 1023.9 MiB, in the widest monospace fonts
+   (Menlo, DejaVu Sans Mono): 72px at 12px. */
 .trow { display: grid; grid-template-columns: minmax(200px, 1fr) 96px 88px 100px 80px 128px 108px; gap: .5rem; align-items: center; padding: .3rem 1rem; border-top: 1px solid #eef0f3; font-size: 13px; }
 .trow.head { background: #fafbfc; font-size: 12px; font-weight: 600; color: var(--muted); padding-block: .45rem; border-top: 0; }
 .trow.note { grid-template-columns: 1fr; }

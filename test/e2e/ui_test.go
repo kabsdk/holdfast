@@ -437,6 +437,19 @@ func TestUIPages(t *testing.T) {
 	if size.Text != "1023.9 KiB" || size.Cut {
 		t.Fatalf("wide.bin's size %q is cut off: %v", size.Text, size.Cut)
 	}
+	// The largest sizes go on to PiB and EiB, so they fit too: 12 PiB, a size that rounds up to 1024.0 PiB, and the
+	// largest a uint64 holds, each written in wide.bin's cell.
+	var big string
+	run(t, ctx, "the largest sizes", chromedp.Evaluate(`import('/lib.js').then(({ bytes }) => {
+		const c = [...document.querySelectorAll('.trow')].find((r) => r.textContent.includes('wide.bin')).children[4];
+		const was = c.textContent;
+		const out = [12 * 2 ** 50, 1023.99 * 2 ** 50, 2 ** 64 - 1].map((n) => { c.textContent = bytes(n); return c.textContent + (c.scrollWidth > c.clientWidth ? ' (cut off)' : ''); });
+		c.textContent = was;
+		return out.join(', ');
+	})`, &big, func(p *runtime.EvaluateParams) *runtime.EvaluateParams { return p.WithAwaitPromise(true) }))
+	if big != "12.0 PiB, 1024.0 PiB, 16.0 EiB" {
+		t.Fatalf("the largest sizes are %s, want 12.0 PiB, 1024.0 PiB, 16.0 EiB, none cut off", big)
+	}
 	clickText(t, ctx, "button", "Only changes")
 	waitText(t, ctx, "later.txt")
 	// Each count shows or hides its kind: + alone leaves later.txt, and no other mark, in the tree.
