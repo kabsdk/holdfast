@@ -586,7 +586,9 @@
     hf_packages: "{{ ['holdfast-restic', 'holdfast-cli', 'holdfast-server'] if is_server else ['holdfast-restic', 'holdfast-agent'] }}"
     hf_units: "{{ ['holdfast-server.service'] if is_server else ['holdfast-agent.service'] }}"
     hf_version: "{{ hostvars['localhost'].lab_pkg_version }}"
-    hf_suffix: "{{ ('_' ~ hf_version ~ '_amd64.deb') if is_debian else ('-' ~ hf_version ~ '.x86_64.rpm') }}"
+    # A file's name spells the version's "~" as "." (packaging/build.sh); the package keeps it, as dpkg and rpm report it.
+    hf_file_version: "{{ hf_version | replace('~', '.') }}"
+    hf_suffix: "{{ ('_' ~ hf_file_version ~ '_amd64.deb') if is_debian else ('-' ~ hf_file_version ~ '.x86_64.rpm') }}"
     hf_files: "{{ hf_packages | product([hf_suffix]) | map('join') | list }}"
     hf_dir: /var/tmp/holdfast-packages
   tasks:
