@@ -51,6 +51,13 @@ replaces it under the same name and tag, `v0.1-dev`, and installs as an upgrade 
   always with a reason, in primary, off-site or both; Prune now; rolling a repository back from S3 versions, picking
   what was deleted or overwritten to bring back, while the gateway holds the agent's writes; restoring onto another
   host.
+- **A decommissioned agent is deleted once S3 keeps none of its data** (decision 062). Until then it stays, on the
+  Overview as decommissioned and on a page of its own that shows what was deleted, what S3 still keeps in old
+  versions and the date they are gone, with its runs and nothing to configure or run; `holdfast agent show` says the
+  same. The server measures its prefix once a day, and when no version is left under `repos/<agent>/`, it deletes the
+  agent's records and audits `host.deleted`. Its audit entries stay, for the same people, and the Audit log's Agent
+  filter takes a typed name, so they can still be found; `#/audit/<agent>` opens it at one agent. The name added
+  again is a new agent.
 - **A snapshot's changes by kind, and where a file was added or removed.** On a snapshot's Files, each count beside
   Only changes (**+** new, **−** removed, **M** changed, **U** metadata, **T** type) shows or hides its kind, alone or
   with others; the API and `holdfast snapshot changes` take `only`/`--only` (`added`, `removed`, `content_changed`,

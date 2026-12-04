@@ -34,11 +34,13 @@ function AgentRow({ h }) {
   const probs = h.problems || [];
   const stale = probs.some((p) => p.code === 'stale');
   const offline = probs.some((p) => p.code === 'offline');
+  // A decommissioned agent is listed until the server deletes its record, once S3 keeps none of its data (spec §3.5).
+  const gone = h.decommission?.done_at;
   return html`<div class=${'hostrow' + (worst(h) === 2 ? ' bad' : '')}>
     <div class="gt" style=${'--cols:' + COLS}>
       <div style="min-width:0"><a class="wrap" href=${link('agents', h.fqdn)}><b>${h.fqdn}</b></a>
-        <div class="sub">${agentSub(h)}</div></div>
-      <div>${h.jobs.length === 0 ? html`<span class="muted">no job yet</span>` : h.jobs.map((j) => {
+        <div class="sub">${gone ? `decommissioned ${ago(gone)}` : agentSub(h)}</div></div>
+      <div>${gone ? html`<span class="muted">repository deleted</span>` : h.jobs.length === 0 ? html`<span class="muted">no job yet</span>` : h.jobs.map((j) => {
         const s = jobState(h, j);
         const k = s.kind === 'error' || s.kind === 'warning' ? s.kind : '';
         return html`<a class=${'jobpill ' + k} href=${link('agents', h.fqdn, 'jobs', j.id)} data-tip=${`${j.id}\nBacks up ${backsUp(j)}`}><span class=${'dot ' + (k || s.kind)}></span>${isPG(j) && dbIcon(12)}${j.id}${k ? ' · ' + s.text : ''}</a>`;

@@ -1012,7 +1012,7 @@ dnf install ./holdfast-restic-*.rpm ./holdfast-agent-*.rpm    <span class="c"># 
       <img src="img/audit.png" alt="The Audit log page: entries such as restore.requested, auth.login and backup.run_now, each with its time, who did it and from where, the host and job, and the details." loading="lazy">
       <figcaption>The Audit log: every action, with who, when and the details.</figcaption>
     </figure>
-    <p>The <strong>Audit log</strong> has every action from the UI, the CLI, the API and the server itself, including every request the gateway refused. Filter it by <strong>Agent</strong> or <strong>Action</strong>; <strong>Older</strong> pages back. You see the entries and revisions of your agents only.</p>
+    <p>The <strong>Audit log</strong> has every action from the UI, the CLI, the API and the server itself, including every request the gateway refused. Filter it by <strong>Agent</strong>, a name you type or pick, so a <a href="#decommission">decommissioned</a> agent whose record is deleted can still be found, or by <strong>Action</strong>; <strong>Older</strong> pages back. You see the entries and revisions of your agents only.</p>
   </div>
 
   <div class="sub" id="access">
@@ -1191,6 +1191,7 @@ restic -r s3:https://s3.example.com/holdfast/repos/web01.example.com key remove 
   <div class="sub" id="decommission">
     <h3>Decommissioning</h3>
     <p>Removing an agent (⋯ › <strong>Remove agent…</strong>) never deletes data. To delete its backups, an admin then chooses ⋯ › <strong>Decommission…</strong>, types its name and <strong>Decommission after 7 days</strong>; ⋯ › <strong>Cancel the decommission</strong> stops it until then. Afterwards S3 keeps the old versions until the lifecycle rule expires them; the agent page gives the date. Holdfast cannot roll a decommissioned repository back: until then, only your storage admin can restore those versions, outside Holdfast. An agent added again with that name starts over.</p>
+    <p>Until S3 keeps none of its data, the agent stays on the Overview, marked decommissioned. Its page shows what was deleted, what S3 still keeps in old versions and the date they are gone, with its runs; there is nothing left to configure or run. Holdfast measures the prefix once a day, and once no version is left under <code>repos/&lt;agent&gt;/</code>, it deletes the agent's record: its page, runs and snapshot list go, and a search no longer finds it. The <strong>Audit log</strong> keeps its entries, with a last one, <code>host.deleted</code>; type the agent's name under <strong>Agent</strong> to see them.</p>
   </div>
 
   <div class="sub" id="outside">

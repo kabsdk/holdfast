@@ -7,11 +7,13 @@ import (
 	"errors"
 	"io"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"filippo.io/age"
 
+	"github.com/kabsdk/holdfast/internal/config"
 	"github.com/kabsdk/holdfast/internal/server/storage"
 )
 
@@ -210,6 +212,102 @@ func TestDecommission(t *testing.T) {
 	}
 	if h, _ := s.st.Q().GetHost(ctx, fqdn); h.Decommission != nil {
 		t.Fatalf("the decommission record must be cleared: %+v", h.Decommission)
+	}
+}
+
+// Decision 062: a decommissioned host stays while S3 keeps old versions of its repository, and its records are deleted
+// once S3 keeps none. The people who saw it still see its audit entries, and its name added again is a new host.
+func TestDecommissionedHostIsDeleted(t *testing.T) {
+	now := time.Date(2026, 11, 22, 10, 0, 0, 0, time.UTC)
+	const fqdn = "old01.example.com"
+	b := &storage.MemBucket{Sizes: map[string]storage.Size{fqdn: {Current: 3 << 20, Objects: 9}}}
+	s, ctx := newTestServerWith(t, func(d *Deps) {
+		d.Bucket = b
+		d.Now = func() time.Time { return now }
+	}), context.Background()
+	if _, err := s.AddHost(ctx, root, AddHostInput{FQDN: fqdn, JobID: "system", Job: job("/etc")}); err != nil {
+		t.Fatal(err)
+	}
+	bindings := append(config.DefaultAccess().Bindings, config.Binding{Group: "old-team", Role: "viewer", Hosts: []string{fqdn}})
+	if _, err := s.SetAccess(ctx, root, SetAccessInput{Bindings: bindings}); err != nil {
+		t.Fatal(err)
+	}
+	measure := func() {
+		s.measureDue(ctx)
+		for s.op.measuring.Load() {
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	if _, err := s.RemoveHost(ctx, root, fqdn, RemoveInput{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Decommission(ctx, root, fqdn, DecommissionInput{Confirm: fqdn}); err != nil {
+		t.Fatal(err)
+	}
+	// An empty prefix deletes nothing before the decommission is done.
+	b.Sizes[fqdn] = storage.Size{}
+	measure()
+	if _, err := s.Host(ctx, fqdn); err != nil {
+		t.Fatalf("a host whose decommission waits was deleted: %v", err)
+	}
+	now = now.Add(DecommissionWait)
+	s.decommissionDue(ctx)
+	for s.op.decommiting.Load() {
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// Measured at once after the decommission: S3 keeps old versions, so the host stays, and says how much.
+	b.Sizes[fqdn] = storage.Size{Noncurrent: 2 << 20, OldVersions: 9}
+	measure()
+	v, err := s.Host(ctx, fqdn)
+	if err != nil || v.Size == nil || v.Size.Noncurrent != 2<<20 || v.Decommission == nil || v.Decommission.DoneAt == nil {
+		t.Fatalf("after the decommission: %v %+v %+v", err, v.Size, v.Decommission)
+	}
+
+	// A day later the lifecycle rule has expired them. Delete markers may be left; they hold nothing.
+	b.Sizes[fqdn] = storage.Size{}
+	now = now.Add(24 * time.Hour)
+	measure()
+	if _, err := s.Host(ctx, fqdn); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("the host is still there: %v", err)
+	}
+	h := s.APIHandler(false)
+	if code, _ := apiAs(t, h, root, "GET", "/api/v1/agents/"+fqdn, nil); code != 404 {
+		t.Fatalf("GET the deleted host: %d", code)
+	}
+
+	// Its entries stay in the audit log, for the people who saw the host, and no one else.
+	team := Actor{Name: "ola", Source: "cli", Groups: []string{"old-team"}}
+	var audit []struct {
+		Action, FQDN string
+		Detail       map[string]any
+	}
+	_, body := apiAs(t, h, team, "GET", "/api/v1/audit?host="+fqdn, nil)
+	_ = json.Unmarshal(body, &audit)
+	actions := []string{}
+	for _, e := range audit {
+		actions = append(actions, e.Action)
+		if e.Action == "host.deleted" && (e.Detail["requested_by"] != root.Name || e.Detail["objects_deleted"] != float64(1)) {
+			t.Fatalf("host.deleted says what was deleted: %+v", e.Detail)
+		}
+	}
+	if !slices.Contains(actions, "host.deleted") || !slices.Contains(actions, "host.decommissioned") || !slices.Contains(actions, "host.add") {
+		t.Fatalf("old-team sees %v of the deleted host's entries", actions)
+	}
+	_, body = apiAs(t, h, Actor{Name: "nob", Source: "ui"}, "GET", "/api/v1/audit?host="+fqdn, nil)
+	if strings.Contains(string(body), fqdn) {
+		t.Fatalf("someone without a binding sees the deleted host's entries: %s", body)
+	}
+
+	// Added again, it is a new host: no decommission, a first password.
+	if _, err := s.AddHost(ctx, root, AddHostInput{FQDN: fqdn}); err != nil {
+		t.Fatal(err)
+	}
+	if c, _ := s.st.Q().GetCredentials(ctx, fqdn); c.Version != 1 {
+		t.Fatalf("added again: credentials version %d", c.Version)
+	}
+	if v, _ := s.Host(ctx, fqdn); v.Decommission != nil || v.State != "awaiting_enrollment" {
+		t.Fatalf("added again: %+v", v)
 	}
 }
 

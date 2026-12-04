@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"filippo.io/age"
+	"github.com/chromedp/chromedp"
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
 )
@@ -192,7 +193,7 @@ func TestEscrowSizeAndRotate(t *testing.T) {
 
 func TestDecommission(t *testing.T) {
 	src := smallSource(t)
-	e := newEnv(t)
+	e := newEnvWith(t, envOpts{UI: true})
 	const fqdn = "dec01.example.com"
 	e.startAgent(fqdn, e.addHost(fqdn, "data", "--path", src, "--daily", "02:00"))
 	e.waitProgress(fqdn, "first_backup_done", 2*time.Minute)
@@ -250,4 +251,70 @@ func TestDecommission(t *testing.T) {
 		t.Fatal("the decommission is not audited")
 	}
 	t.Logf("decommissioned: %d objects deleted; S3 keeps %d versions", h.Decommission.Objects, versions)
+
+	// Until S3 keeps none of it, the agent stays, decommissioned, and says what S3 still keeps (decision 062).
+	waitFor(t, "the size after the decommission", 3*time.Minute, func() bool {
+		s := e.host(fqdn).Size
+		return s != nil && s.Objects == 0 && s.Noncurrent > 0
+	})
+	if out := string(e.cliText("agent", "show", fqdn)); !strings.Contains(out, "S3 still keeps") || !strings.Contains(out, "deletes this agent's record once S3 keeps none") {
+		t.Fatalf("agent show of a decommissioned agent:\n%s", out)
+	}
+	t.Run("UI", func(t *testing.T) {
+		ctx := newBrowser(t)
+		errs := jsErrors(ctx)
+		run(t, ctx, "log in", chromedp.Navigate(e.rootLink()), chromedp.WaitVisible(`nav.side`, chromedp.ByQuery))
+		run(t, ctx, "the Overview lists the agent", chromedp.WaitVisible(`.hostrow a[href="#/agents/`+fqdn+`"]`, chromedp.ByQuery))
+		waitText(t, ctx, "repository deleted")
+		open(t, ctx, "#/agents/"+fqdn)
+		waitText(t, ctx, "kept by S3")
+		waitText(t, ctx, "deletes this agent's record once S3 keeps none of its data")
+		run(t, ctx, "its runs", chromedp.WaitVisible(`#runs-h`, chromedp.ByQuery))
+		var n int
+		run(t, ctx, "look for jobs and actions", chromedp.Evaluate(`document.querySelectorAll('#jobs-h, [aria-label="More agent actions"]').length`, &n))
+		if n != 0 {
+			t.Fatal("a decommissioned agent's page offers its jobs or actions")
+		}
+		if errs := errs(); len(errs) > 0 {
+			t.Fatalf("JavaScript errors: %v", errs)
+		}
+	})
+
+	// The lifecycle rule expires the old versions; here MinIO's root key deletes them for good. Delete markers stay, and
+	// so does the escrow file's old version, outside repos/.
+	ctx := context.Background()
+	c := s3(t)
+	for o := range c.ListObjects(ctx, e.bucket, minio.ListObjectsOptions{Prefix: prefix, Recursive: true, WithVersions: true}) {
+		must(t, o.Err)
+		if !o.IsDeleteMarker {
+			must(t, c.RemoveObject(ctx, e.bucket, o.Key, minio.RemoveObjectOptions{VersionID: o.VersionID}))
+		}
+	}
+	if cur, versions := e.objects(prefix); cur != 0 || versions != 0 {
+		t.Fatalf("left under %s: %d current objects, %d versions", prefix, cur, versions)
+	}
+	e.restartServer([]string{"HOLDFAST_TEST_NOW_OFFSET=240h"}, "-test")
+	waitFor(t, "the agent's record to be deleted", 3*time.Minute, func() bool {
+		out, err := e.cliErr("agent", "show", fqdn)
+		return err != nil && strings.Contains(string(out), "not found")
+	})
+	deleted := false
+	for _, x := range e.audit(fqdn) {
+		deleted = deleted || x.Action == "host.deleted"
+	}
+	if !deleted {
+		t.Fatal("the deletion is not audited")
+	}
+	t.Run("UI audit log", func(t *testing.T) {
+		ctx := newBrowser(t)
+		run(t, ctx, "log in", chromedp.Navigate(e.rootLink()), chromedp.WaitVisible(`nav.side`, chromedp.ByQuery))
+		open(t, ctx, "#/audit/"+fqdn)
+		waitText(t, ctx, "host.deleted")
+	})
+
+	// Its name added again is a new agent, with nothing of the old one.
+	e.addAgent(fqdn)
+	if h := e.host(fqdn); h.State != "awaiting_enrollment" || h.Decommission != nil {
+		t.Fatalf("added again: %+v", h)
+	}
 }

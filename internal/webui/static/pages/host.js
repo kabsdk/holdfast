@@ -78,7 +78,7 @@ function sizeText(s, days) {
 }
 
 // The repository, a row per subject: where it is and its size, once for all the agent's jobs, in each site when there
-// are two; the escrow file; Object Lock; a decommission.
+// are two; the escrow file; Object Lock; a decommission that waits.
 function Repository({ host, settings, siteB, hostB }) {
   const d = host.decommission, esc = host.escrow || {}, o = host.offsite;
   return html`<dl class="facts box" aria-label="Repository">
@@ -86,9 +86,7 @@ function Repository({ host, settings, siteB, hostB }) {
     ${o && html`<dt><${SiteTag} b /></dt><dd><code>${repoPath(siteB?.storage, host.fqdn)}</code>${hostB?.size ? html` · ${sizeText(hostB.size, hostB.storage?.noncurrent_days)}` : ''}${` · ${o.copies} copies${o.pending ? `, ${o.pending} waiting` : ''}, the last ${o.last_copy ? ago(o.last_copy) : 'none yet'}`}</dd>`}
     <dt>Escrow</dt><dd>${esc.current ? html`${icons.ok()} current password` : esc.error ? html`<span class="num error">not written: ${esc.error}</span>` : 'not written'}</dd>
     ${host.storage?.object_lock && html`<dt>Object Lock</dt><dd>${host.storage.object_lock}</dd>`}
-    ${d && html`<dt>Decommission</dt><dd>${d.done_at
-      ? `done ${fmtTime(d.done_at)}: ${d.objects_deleted} objects deleted, as ${d.requested_by} asked; really gone ${d.really_gone_at ? fmtDay(d.really_gone_at) : 'when the lifecycle rule expires the old versions'}`
-      : `asked by ${d.requested_by}; the repository is deleted ${fmtTime(d.due_at)}`}</dd>`}
+    ${d && html`<dt>Decommission</dt><dd>asked by ${d.requested_by}; the repository is deleted ${fmtTime(d.due_at)}</dd>`}
   </dl>`;
 }
 
@@ -447,6 +445,30 @@ function Connections({ host, reload }) {
 export function Host({ fqdn, reloadHosts, vault, settings }) {
   const host = usePoll(() => api.host(fqdn), [fqdn]);
   const events = usePoll(() => api.hostEvents(fqdn, 200), [fqdn]);
+  if (host.error) return html`<${ErrorBox} error=${host.error} />`;
+  if (!host.data) return html`<${Loading} what=${fqdn} />`;
+  if (host.data.decommission?.done_at) return html`<${Decommissioned} h=${host.data} events=${events} vault=${vault} settings=${settings} />`;
+  return html`<${Agent} fqdn=${fqdn} host=${host} events=${events} reloadHosts=${reloadHosts} vault=${vault} settings=${settings} />`;
+}
+
+// Decommissioned is the page of an agent whose repository was deleted: what was deleted, what S3 still keeps of it until
+// the lifecycle rule expires it, and its runs. Nothing is left to configure or run. Once S3 keeps nothing, the server
+// deletes the agent's record, and its history is in the audit log (spec §3.5).
+function Decommissioned({ h, events, vault, settings }) {
+  const d = h.decommission;
+  return html`
+    <h1 class="row" style="gap:.6rem"><span class="wrap">${h.fqdn}</span><${Pill}>decommissioned<//></h1>
+    <dl class="facts box" aria-label="Decommission">
+      <dt>Decommission</dt><dd>done ${fmtTime(d.done_at)}: ${d.objects_deleted || 0} objects deleted, as ${d.requested_by} asked</dd>
+      <dt>Old versions</dt><dd>${h.size ? html`<span data-tip=${'Measured ' + fmtTime(h.size.measured_at)}>${bytes(h.size.noncurrent_bytes)} kept by S3</span>` : html`<span class="muted">not measured yet</span>`};
+        really gone ${d.really_gone_at ? fmtDay(d.really_gone_at) : 'when the lifecycle rule expires them'}</dd>
+    </dl>
+    <p class="muted">Holdfast deletes this agent's record once S3 keeps none of its data. Its history stays in the <a href=${link('audit', h.fqdn)}>audit log</a>.${!vault && h.offsite ? html` Its off-site copies follow their own retention: <a href=${offsiteLink('agents', h.fqdn)}>off-site pages</a>.` : ''}</p>
+    ${events.data ? html`<${Runs} host=${h} events=${events.data} cycle=${settings?.maintenance?.check_cycle_days || 30} />` : html`<${Loading} what="runs" />`}`;
+}
+
+// Agent is the page of an agent that has a repository.
+function Agent({ fqdn, host, events, reloadHosts, vault, settings }) {
   // The off-site pages draw their copies a day at a time; the server's pages each job's last backups (spec §5.1a).
   const days = usePoll(() => (vault ? api.hostDays(fqdn, 14, browserZone()) : Promise.resolve(null)), [fqdn, vault], 60000);
   const slots = usePoll(() => (vault ? Promise.resolve(null) : api.hostSlots(fqdn, 7)), [fqdn, vault], 60000);
@@ -457,8 +479,6 @@ export function Host({ fqdn, reloadHosts, vault, settings }) {
   const [panel, setPanel] = useState('');
   const [queued, setQueued] = useState({});
   const act = useAction();
-  if (host.error) return html`<${ErrorBox} error=${host.error} />`;
-  if (!host.data) return html`<${Loading} what=${fqdn} />`;
   const h = host.data;
   const refresh = () => { host.reload(); events.reload(); days.reload(); slots.reload(); reloadHosts(); };
   const probs = h.problems || [];

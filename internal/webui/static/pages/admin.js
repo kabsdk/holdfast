@@ -1,8 +1,11 @@
 import { html, useState, useEffect, usePoll, useAction, fmtTime, ErrorBox, Loading, Pill, SiteTag, OFFSITE_DOCS } from '../lib.js';
 import { api } from '../api.js';
 
-export function Audit({ hosts }) {
-  const [host, setHost] = useState('');
+// Audit is the audit log; #/audit/<agent> opens it at one agent's entries. The agent is typed, not picked, so the name of
+// one deleted after its decommission works too (spec §3.5).
+export function Audit({ hosts, fqdn }) {
+  const [host, setHost] = useState(fqdn);
+  useEffect(() => setHost(fqdn), [fqdn]);
   const [action, setAction] = useState('');
   const [pages, setPages] = useState([]);
   const first = usePoll(() => api.audit({ host, action, limit: 100 }), [host, action]);
@@ -12,7 +15,8 @@ export function Audit({ hosts }) {
   return html`<h1>Audit log</h1>
     <p class="muted">Every action, with who did it, when, and the warnings they accepted. It is append-only. You see the entries of your agents.</p>
     <div class="row panel">
-      <label>Agent <select value=${host} onChange=${(e) => setHost(e.target.value)}><option value="">all you can see</option>${hosts.map((h) => html`<option value=${h.fqdn}>${h.fqdn}</option>`)}</select></label>
+      <label>Agent <input list="audit-agents" placeholder="all you can see" value=${host} onInput=${(e) => setHost(e.target.value.trim())} />
+        <datalist id="audit-agents">${hosts.map((h) => html`<option value=${h.fqdn} />`)}</datalist></label>
       <label>Action <input placeholder="such as restore.requested" value=${action} onInput=${(e) => setAction(e.target.value.trim())} /></label>
     </div>
     <${ErrorBox} error=${first.error || older.error} />

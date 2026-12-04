@@ -198,15 +198,14 @@ func (s *Server) measureDue(ctx context.Context) {
 	now := s.now()
 	var due []string
 	for _, h := range hosts {
-		if decommissioned(h) {
-			continue
-		}
 		wait := sizeEach - storageCheckSkew
 		if h.SizeError != "" {
 			wait = sizeRetry
 		}
-		// Once more as soon as the first backup is there, so a new host's size and its jobs' show the same day.
-		if h.SizeTriedAt == nil || now.Sub(*h.SizeTriedAt) >= wait || (h.FirstBackupAt != nil && h.SizeTriedAt.Before(*h.FirstBackupAt)) {
+		// Once more as soon as the first backup is there, so a new host's size and its jobs' show the same day; and as
+		// soon as a decommission is done, so the host's page shows what S3 still keeps of it.
+		if h.SizeTriedAt == nil || now.Sub(*h.SizeTriedAt) >= wait || (h.FirstBackupAt != nil && h.SizeTriedAt.Before(*h.FirstBackupAt)) ||
+			(decommissioned(h) && h.SizeTriedAt.Before(*h.Decommission.DoneAt)) {
 			due = append(due, h.FQDN)
 		}
 	}
@@ -218,7 +217,8 @@ func (s *Server) measureDue(ctx context.Context) {
 	}()
 }
 
-// measure lists one host's prefix and keeps the result.
+// measure lists one host's prefix and keeps the result. A decommissioned host has no repository, so no jobs to
+// measure; once its prefix is empty, its records are deleted.
 func (s *Server) measure(ctx context.Context, fqdn string) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
 	defer cancel()
@@ -231,7 +231,35 @@ func (s *Server) measure(ctx context.Context, fqdn string) {
 	if err := s.st.Q().RecordSize(ctx, fqdn, sz, s.now(), failure); err != nil {
 		s.log.Error("recording the repository's size", "host", fqdn, "err", err)
 	}
+	if h, err := s.st.Q().GetHost(ctx, fqdn); err == nil && decommissioned(h) {
+		if failure == "" && sz.Empty() {
+			s.deleteDecommissioned(ctx, fqdn)
+		}
+		return
+	}
 	s.measureJobs(ctx, fqdn)
+}
+
+// deleteDecommissioned deletes every record of a decommissioned host once S3 keeps nothing under its prefix, old
+// versions included (decision 062). Its entries in the audit log stay, with one more that says what was deleted.
+func (s *Server) deleteDecommissioned(ctx context.Context, fqdn string) {
+	if !s.maintBusy.acquire(fqdn) {
+		return // the next measurement tries again
+	}
+	defer s.maintBusy.release(fqdn)
+	now := s.now()
+	if err := s.st.InTx(ctx, func(q *store.Q) error {
+		h, ok, err := q.DeleteDecommissionedHost(ctx, fqdn)
+		if err != nil || !ok { // added again meanwhile: it is a host again
+			return err
+		}
+		d := h.Decommission
+		return q.Audit(ctx, store.AuditEntry{Actor: systemActor.Name, Source: systemActor.Source, Action: "host.deleted", FQDN: fqdn,
+			Detail: map[string]any{"requested_by": d.RequestedBy, "requested_at": d.RequestedAt, "decommissioned_at": d.DoneAt,
+				"objects_deleted": d.Objects, "found_empty_at": now}})
+	}); err != nil {
+		s.log.Error("deleting a decommissioned host's records", "host", fqdn, "err", err)
+	}
 }
 
 // measureJobs asks restic what each of a host's jobs takes in its repository: restic stats --mode raw-data of the
