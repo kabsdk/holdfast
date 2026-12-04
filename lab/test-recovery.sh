@@ -52,7 +52,7 @@ print(r[0]["short_id"] if r else "")' <<<"$out")
 	say "  $vm: the last good snapshot is $snap; the host loses its agent, its config and the fixture"
 	vm_ssh "$vm" bash -s -- "$version" <<'EOF' || { result FAIL "$vm rebuild" "wiping or reinstalling the agent failed"; return 1; }
 set -eu
-v=$1 d=/var/tmp/holdfast-packages
+v=${1//\~/.} d=/var/tmp/holdfast-packages # a file's name spells the version's "~" as "." (packaging/build.sh)
 systemctl disable -q --now holdfast-agent || true
 if command -v dpkg >/dev/null; then dpkg -r holdfast-agent holdfast-restic >/dev/null; else rpm -e holdfast-agent holdfast-restic; fi
 rm -rf /etc/holdfast /var/lib/holdfast-agent /root/hf-fixture.orig /var/restore/*

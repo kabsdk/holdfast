@@ -94,7 +94,7 @@ result PASS "server lost" "database dropped and made again empty; packages, /etc
 
 # 4. The runbook.
 say "$HF_SERVER_VM: the packages $pkgver installed again, /etc/holdfast put back, restore-export -latest, holdfast-server started"
-pkgs=$(printf '/var/tmp/holdfast-packages/holdfast-%s-'"$pkgver"'.x86_64.rpm ' restic cli server)
+pkgs=$(printf '/var/tmp/holdfast-packages/holdfast-%s-'"${pkgver//\~/.}"'.x86_64.rpm ' restic cli server) # "~" spelt "." (packaging/build.sh)
 if ! vm_ssh "$HF_SERVER_VM" "rpm -i $pkgs" </dev/null || ! vm_ssh "$HF_SERVER_VM" 'tar -C / -xpf -' <"$copy"; then
 	result FAIL "reinstalled" "installing the packages or putting /etc/holdfast back failed"
 	finish
