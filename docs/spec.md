@@ -461,7 +461,17 @@ disappeared (§3.6).
     maintenance key. S3 keeps their old versions until the lifecycle rule expires them, so the host's page
     gives the date the data is really gone: the decommission's date plus the rule's days (B011). Its
     snapshots keep tombstones marked **Deleted by Holdfast**;
-  - a decommissioned host added again starts over, with a new repository and a new password.
+  - the server goes on measuring the prefix, at once and then once a day. Until S3 keeps none of it, the host stays:
+    on the Overview as decommissioned, and on its page, which shows what was deleted, what S3 still keeps in old
+    versions, the date they are really gone and its runs, and offers nothing to configure or run;
+  - once no version is left under `repos/<agent>/`, the server deletes the host's records: the host, its runs, its
+    snapshots and their tombstones, its credentials. Delete markers hold nothing and do not count; neither does
+    `escrow/<agent>.age`'s old version, outside `repos/`, where B011 asks for no lifecycle rule. The audit log keeps
+    the host's entries, for the people who saw them, with a last one, `host.deleted`, by the server, giving who asked
+    for the decommission, when it ran, the objects it deleted and when the prefix was found empty. A search for one of
+    its snapshot IDs then finds nothing (decision 062);
+  - a decommissioned host added again starts over, with a new repository and a new password. Added before its records
+    are deleted, it keeps its history; after, it is a new host.
 - The repository's size is measured after each new snapshot, and once a day: one listing of the prefix with its
   versions gives the current bytes and objects, and the bytes of the old versions S3 keeps. The host's page and the
   metrics `holdfast_repository_bytes{versions="current"|"noncurrent"}` and `holdfast_repository_objects` show it.
@@ -568,7 +578,8 @@ snapshots deleted on request, and the bindings. Nothing registers and there is n
   server's, and so does its off-site retention unless it is its own; Exclude does not;
 - **Exclude** stops copying a job, and keeps its copies under its off-site retention; **Include** copies it again;
 - a job the server removes is **Retired**: its copies stay, under its off-site retention. A host all of whose jobs are
-  retired can be removed off-site, and then decommissioned there, after 7 days;
+  retired can be removed off-site, and then decommissioned there, after 7 days; its off-site records are deleted once
+  the off-site bucket keeps none of its data, as in primary (§3.5);
 - off-site, no host is added, no agent enrolls, nothing is backed up, no restore runs and no password is rotated.
 
 **The copies.** For each host, the copier lists the primary repository, and copies the snapshots of the jobs it
@@ -1235,7 +1246,8 @@ There are three roles. Each has a flat set of permissions, and roles do not inhe
 
 A user can have several bindings. They combine per host. **A host you have no binding for does not exist
 for you:** it is not listed, not searchable and not counted (decision 033). Asking for it answers "not
-found". Revisions and the audit log are cut down to your hosts. Nobody sees file contents.
+found". Revisions and the audit log are cut down to your hosts, by name, so a host deleted after its decommission
+keeps its entries for the same people (§3.5). Nobody sees file contents.
 
 Actions the table does not name:
 - adding an agent, issuing an enrollment code and rotating its password

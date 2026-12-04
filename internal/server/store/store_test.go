@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -321,4 +322,70 @@ func TestJobSizes(t *testing.T) {
 	if _, ok := got[fqdn+"/etc"]; ok || got[fqdn+"/home"].Bytes != 160 || got["db01.example.com/home"].Bytes != 7 {
 		t.Fatalf("a job without a size this time has none, and other hosts' stay: %+v", got)
 	}
+}
+
+// Decision 062: a decommissioned host's records are deleted with it. Every table that holds a host's rows is in
+// hostRecords, or keeps them on purpose: the audit log, and host_desired with the config revisions. A host that is in
+// use, or whose decommission still waits, is left alone; the audit log keeps naming a deleted one.
+func TestDeleteDecommissionedHost(t *testing.T) {
+	s, ctx := testStore(t), context.Background()
+	q := s.Q()
+	rows, err := s.pool.Query(ctx, `SELECT DISTINCT table_name::text FROM information_schema.columns
+		WHERE table_schema = current_schema() AND column_name IN ('fqdn', 'reader', 'repo')`)
+	must(t, err)
+	tables, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	must(t, err)
+	for _, table := range tables {
+		if table != "audit_log" && table != "host_desired" && !slices.Contains(hostRecords, table) {
+			t.Errorf("table %s holds hosts' rows: add it to hostRecords, or say why it keeps them", table)
+		}
+	}
+
+	now := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
+	const fqdn, other = "old01.example.com", "web01.example.com"
+	r, err := q.SaveRevision(ctx, SaveRevision{Base: 0, Actor: "local:root", Source: "cli", Message: "add", Config: docWith(fqdn, other)})
+	must(t, err)
+	for _, h := range []string{fqdn, other} {
+		must(t, q.CreateHost(ctx, h, r.Number, now))
+		must(t, q.PutCredentials(ctx, SealedCredentials{FQDN: h, Version: 1, Repository: "s3:repos/" + h, RepoPassword: []byte("sealed"), CreatedAt: now}))
+	}
+	must(t, q.CreateEnrollmentCode(ctx, "00000000-0000-0000-0000-000000000001", fqdn, creds.HashToken("C1"), now, now.Add(15*time.Minute), "local:root"))
+	must(t, q.Audit(ctx, AuditEntry{Actor: "local:root", Source: "cli", Action: "host.add", FQDN: fqdn}))
+
+	refused := func(why string) {
+		t.Helper()
+		if _, ok, err := q.DeleteDecommissionedHost(ctx, fqdn); ok || err != nil {
+			t.Fatalf("%s: deleted %v, %v", why, ok, err)
+		}
+	}
+	refused("a host in use")
+	must(t, q.MarkRemoved(ctx, fqdn, now))
+	must(t, q.RetireHost(ctx, fqdn))
+	refused("a removed host")
+	must(t, q.RequestDecommission(ctx, fqdn, "ada", now, now.Add(7*24*time.Hour)))
+	refused("a decommission that waits")
+	must(t, q.MarkDecommissioned(ctx, fqdn, now.Add(7*24*time.Hour), 42))
+
+	h, ok, err := q.DeleteDecommissionedHost(ctx, fqdn)
+	if err != nil || !ok || h.Decommission == nil || h.Decommission.Objects != 42 || h.Decommission.RequestedBy != "ada" {
+		t.Fatalf("deleting a decommissioned host: %v %v %+v", ok, err, h.Decommission)
+	}
+	if _, err := q.GetHost(ctx, fqdn); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("the host is still there: %v", err)
+	}
+	if _, err := q.GetCredentials(ctx, fqdn); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("its credentials are still there: %v", err)
+	}
+	if _, err := q.GetHost(ctx, other); err != nil {
+		t.Fatalf("another host went with it: %v", err)
+	}
+	if list, _ := q.ListAudit(ctx, fqdn, 10); len(list) != 1 {
+		t.Fatalf("the audit log keeps its entries: %+v", list)
+	}
+	must(t, q.Audit(ctx, AuditEntry{Actor: "system", Source: "server", Action: "host.deleted", FQDN: fqdn}))
+	if hosts, err := q.AuditHosts(ctx); err != nil || !slices.Equal(hosts, []string{fqdn, other}) {
+		t.Fatalf("the audit log is about %v (%v), want both hosts", hosts, err)
+	}
+	// The name can be added again, as a new host.
+	must(t, q.CreateHost(ctx, fqdn, r.Number, now))
 }

@@ -2,7 +2,11 @@ package store
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/kabsdk/holdfast/internal/server/storage"
 )
@@ -211,4 +215,43 @@ func (q *Q) MarkDecommissioned(ctx context.Context, fqdn string, now time.Time, 
 	}
 	_, err := q.db.Exec(ctx, `DELETE FROM pending_deletions WHERE fqdn = $1`, fqdn)
 	return err
+}
+
+// hostRecords are the tables that hold rows of a host, children before hosts itself. DeleteDecommissionedHost empties
+// each; audit_log keeps them, and host_desired is part of the config revisions, which stay too.
+var hostRecords = []string{"gateway_grants", "enrollment_codes", "agents", "host_credentials", "events", "job_status",
+	"run_counters", "commands", "m1_check_runs", "maintenance_runs", "snapshots", "pending_deletions", "rollbacks",
+	"primary_deleted", "pg_passwords", "job_sizes", "hosts"}
+
+// DeleteDecommissionedHost deletes every record of a host whose decommission is done, and returns the host as it was. A
+// host that is not decommissioned, or was added again meanwhile, is left alone: ok is false.
+func (q *Q) DeleteDecommissionedHost(ctx context.Context, fqdn string) (h Host, ok bool, err error) {
+	h, err = scanHost(q.db.QueryRow(ctx, `SELECT `+hostCols+` FROM hosts
+		WHERE fqdn = $1 AND state = 'retired' AND decommissioned_at IS NOT NULL FOR UPDATE`, fqdn))
+	if errors.Is(err, ErrNotFound) {
+		return h, false, nil
+	}
+	if err != nil {
+		return h, false, err
+	}
+	for _, table := range hostRecords {
+		where := `fqdn = $1`
+		if table == "gateway_grants" {
+			where = `reader = $1 OR repo = $1`
+		}
+		if _, err := q.db.Exec(ctx, `DELETE FROM `+table+` WHERE `+where, fqdn); err != nil {
+			return h, false, fmt.Errorf("deleting %s's rows in %s: %w", fqdn, table, err)
+		}
+	}
+	return h, true, nil
+}
+
+// AuditHosts are the hosts the audit log can be about: those that exist, and those deleted after their
+// decommission, whose entries stay.
+func (q *Q) AuditHosts(ctx context.Context) ([]string, error) {
+	rows, err := q.db.Query(ctx, `SELECT fqdn FROM hosts UNION SELECT fqdn FROM audit_log WHERE action = 'host.deleted' ORDER BY 1`)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
 }

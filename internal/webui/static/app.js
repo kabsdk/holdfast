@@ -73,7 +73,7 @@ function Shell({ me, settings }) {
   else if (seg[0] === 'restores' && !vault) page = html`<${Restores} ...${ctx} />`;
   else if (seg[0] === 'history') page = html`<${History} ...${ctx} />`;
   else if (seg[0] === 'add-agent' && !vault) page = html`<${AddAgent} ...${ctx} />`;
-  else if (seg[0] === 'audit') page = html`<${Audit} ...${ctx} />`;
+  else if (seg[0] === 'audit') page = html`<${Audit} fqdn=${seg[1] || ''} ...${ctx} />`;
   else if (seg[0] === 'access' && !vault) page = html`<${Access} ...${ctx} />`;
   else if (seg[0] === 'settings') page = html`<${Settings} ...${ctx} />`;
   else if (seg[0] === 'exports' && !vault) page = html`<${Exports} ...${ctx} />`;

@@ -500,18 +500,14 @@ func (s *Server) apiAudit(w http.ResponseWriter, r *http.Request) {
 		f.Before = before
 	}
 	if !v.everywhere() {
-		// Only the actor's hosts, and nothing that belongs to no host (decision 033).
-		hosts, err := s.st.Q().ListHosts(r.Context())
+		// Only the actor's hosts, and nothing that belongs to no host (decision 033). A host deleted after its
+		// decommission is one of them still: bindings match names, so the same people see its entries.
+		hosts, err := s.st.Q().AuditHosts(r.Context())
 		if err != nil {
 			apiError(w, err)
 			return
 		}
-		f.Hosts = []string{}
-		for _, h := range hosts {
-			if v.sees(h.FQDN) {
-				f.Hosts = append(f.Hosts, h.FQDN)
-			}
-		}
+		f.Hosts = append([]string{}, keep(hosts, v.sees)...) // never nil: nil is every entry
 	}
 	list, err := s.st.Q().ListAuditFiltered(r.Context(), f)
 	if err != nil {

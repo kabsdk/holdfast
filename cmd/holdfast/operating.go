@@ -385,6 +385,10 @@ func printOperating(h hostView) {
 			}
 			fmt.Printf("decommissioned on %s (%d objects deleted, as %s asked); the data is really gone %s\n",
 				d.DoneAt.Local().Format("2006-01-02 15:04"), d.Objects, d.RequestedBy, gone)
+			if s := h.Size; s != nil {
+				fmt.Printf("S3 still keeps %s in old versions (measured %s)\n", sizeOf(s.Noncurrent), s.At.Local().Format("2006-01-02 15:04"))
+			}
+			fmt.Println("Holdfast deletes this agent's record once S3 keeps none; the audit log keeps its history")
 			return
 		default:
 			fmt.Printf("DECOMMISSION: the repository is deleted on %s, as %s asked; holdfast agent decommission %s --cancel stops it\n",

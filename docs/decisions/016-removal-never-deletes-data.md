@@ -1,6 +1,8 @@
 # 016: Removal never deletes data, and decommission is separate
 
-Status: accepted, 2026-11-21
+Status: accepted, 2026-11-21. **Amended by [decision 062](062-a-decommissioned-host-is-deleted-once-s3-is-empty.md)
+(2026-12-04):** once S3 keeps none of a decommissioned host's data, the server deletes its records; the audit log
+keeps its entries.
 
 ## Decision
 
