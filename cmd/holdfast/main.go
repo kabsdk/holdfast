@@ -206,7 +206,10 @@ type hostView struct {
 		RequestedBy string    `json:"requested_by"`
 		Error       string    `json:"error"`
 	} `json:"rotation"`
-	Decommission *struct {
+	RemovedAt     *time.Time `json:"removed_at"`
+	Deletable     bool       `json:"deletable"`
+	DeleteBlocked string     `json:"delete_blocked"`
+	Decommission  *struct {
 		RequestedBy string     `json:"requested_by"`
 		DueAt       time.Time  `json:"due_at"`
 		DoneAt      *time.Time `json:"done_at"`

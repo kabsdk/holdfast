@@ -461,19 +461,27 @@ disappeared (§3.6).
     maintenance key. S3 keeps their old versions until the lifecycle rule expires them, so the host's page
     gives the date the data is really gone: the decommission's date plus the rule's days (B011). Its
     snapshots keep tombstones marked **Deleted by Holdfast**;
-  - the server goes on measuring the prefix, at once and then once a day. Until S3 keeps none of it, the host stays:
-    on the Overview as decommissioned, and on its page, which shows what was deleted, what S3 still keeps in old
-    versions, the date they are really gone and its runs, and offers nothing to configure or run;
-  - once no version is left under `repos/<agent>/`, the server deletes the host's records: the host, its runs, its
-    snapshots and their tombstones, its credentials. Delete markers hold nothing and do not count; neither does
-    `escrow/<agent>.age`'s old version, outside `repos/`, where B011 asks for no lifecycle rule. The audit log keeps
-    the host's entries, for the people who saw them, with a last one, `host.deleted`, by the server, giving who asked
-    for the decommission, when it ran, the objects it deleted and when the prefix was found empty. A search for one of
-    its snapshot IDs then finds nothing (decision 062);
-  - a decommissioned host added again starts over, with a new repository and a new password. Added before its records
-    are deleted, it keeps its history; after, it is a new host.
+  - the server goes on measuring the prefix, at once and then once a day, and every hour once the date the data is
+    really gone has passed and S3 still keeps some of it. The host stays: on the Overview as decommissioned, and on its
+    page, which shows what was deleted, what S3 still keeps in old versions, the date they are really gone and its
+    runs, and offers nothing to configure or run;
+  - **nothing deletes the host by itself** (decision 063). Once the last listing finds no version left under
+    `repos/<agent>/`, an admin (`host.decommission`) deletes it, typing its name: **Delete agent…** on its page, or
+    `holdfast agent delete <agent> --confirm <agent>` (`POST /api/v1/agents/{agent}/delete`). That deletes the host's
+    records: the host, its runs, its snapshots and their tombstones, its credentials. Delete markers hold nothing and
+    do not count; neither does `escrow/<agent>.age`'s old version, outside `repos/`, where B011 asks for no lifecycle
+    rule. The audit log keeps the host's entries, for the people who saw them, with a last one, `host.deleted`, by the
+    admin, giving why, who asked for the decommission, when it ran, the objects it deleted and when the prefix was
+    found empty. A search for one of its snapshot IDs then finds nothing (decisions 062 and 063);
+  - until then, every host's view says why it cannot be deleted yet (`deletable`, `delete_blocked`): the step that
+    comes first, remove and then decommission, or what S3 still keeps and until when; a refused `agent delete` says
+    the same. The UI shows **Delete agent…** to an admin in every agent's ⋯ menu, and on a decommissioned agent's page,
+    greyed out with that reason in its tip; the decommissioned agent's page also says it in full, and
+    `holdfast agent show` prints it for a removed host;
+  - a decommissioned host added again starts over, with a new repository and a new password. Added before it is
+    deleted, it keeps its history; after, it is a new host.
 - The repository's size is measured after each new snapshot, and once a day: one listing of the prefix with its
-  versions gives the current bytes and objects, and the bytes of the old versions S3 keeps. The host's page and the
+  versions gives the current bytes and objects, and the bytes and the number of the old versions S3 keeps. The host's page and the
   metrics `holdfast_repository_bytes{versions="current"|"noncurrent"}` and `holdfast_repository_objects` show it.
 - Each job's **Stored** is measured with it: what the job's snapshots take in the repository, each piece of data once,
   as stored (`restic stats --mode raw-data --tag job=<job>`, run by the server). Jobs share data, so together they can
@@ -578,8 +586,8 @@ snapshots deleted on request, and the bindings. Nothing registers and there is n
   server's, and so does its off-site retention unless it is its own; Exclude does not;
 - **Exclude** stops copying a job, and keeps its copies under its off-site retention; **Include** copies it again;
 - a job the server removes is **Retired**: its copies stay, under its off-site retention. A host all of whose jobs are
-  retired can be removed off-site, and then decommissioned there, after 7 days; its off-site records are deleted once
-  the off-site bucket keeps none of its data, as in primary (§3.5);
+  retired can be removed off-site, and then decommissioned there, after 7 days; once the off-site bucket keeps none of
+  its data, an admin deletes it there, as in primary (§3.5);
 - off-site, no host is added, no agent enrolls, nothing is backed up, no restore runs and no password is rotated.
 
 **The copies.** For each host, the copier lists the primary repository, and copies the snapshots of the jobs it
@@ -1241,7 +1249,7 @@ There are three roles. Each has a flat set of permissions, and roles do not inhe
 | `config.storage` | | | ✓ |
 | `maintenance`: acknowledge changes made outside Holdfast, `holdfast check` | | | ✓ |
 | `host.remove`: remove a host or a job (never deletes data) | | | ✓ |
-| `host.decommission`: delete a removed host's repository, after 7 days (§3.5) | | | ✓ |
+| `host.decommission`: delete a removed host's repository, after 7 days, then the host once S3 keeps none of its data (§3.5) | | | ✓ |
 | `repository.rollback`: roll a repository back from S3's versions (§3.5b) | | | ✓ |
 
 A user can have several bindings. They combine per host. **A host you have no binding for does not exist

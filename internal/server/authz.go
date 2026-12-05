@@ -131,6 +131,7 @@ func (s *Server) Routes() []Route {
 		r("POST", "/api/v1/agents/{fqdn}/rotate", access.ConfigStorage, s.apiRotate),
 		r("POST", "/api/v1/agents/{fqdn}/decommission", access.HostDecommission, s.apiDecommission),
 		r("DELETE", "/api/v1/agents/{fqdn}/decommission", access.HostDecommission, s.apiCancelDecommission),
+		r("POST", "/api/v1/agents/{fqdn}/delete", access.HostDecommission, s.apiDeleteHost), // decision 063
 		r("GET", "/api/v1/agents/{fqdn}/rollback", access.RepositoryRollback, s.apiRollbackPreview),
 		r("POST", "/api/v1/agents/{fqdn}/rollback", access.RepositoryRollback, s.apiRollback),
 		r("GET", "/api/v1/agents/{fqdn}/rollbacks", access.View, s.apiRollbacks),

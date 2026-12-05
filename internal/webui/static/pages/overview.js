@@ -34,7 +34,7 @@ function AgentRow({ h }) {
   const probs = h.problems || [];
   const stale = probs.some((p) => p.code === 'stale');
   const offline = probs.some((p) => p.code === 'offline');
-  // A decommissioned agent is listed until the server deletes its record, once S3 keeps none of its data (spec §3.5).
+  // A decommissioned agent is listed until an admin deletes it, once S3 keeps none of its data (spec §3.5, decision 063).
   const gone = h.decommission?.done_at;
   return html`<div class=${'hostrow' + (worst(h) === 2 ? ' bad' : '')}>
     <div class="gt" style=${'--cols:' + COLS}>

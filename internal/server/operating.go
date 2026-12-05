@@ -202,6 +202,11 @@ func (s *Server) measureDue(ctx context.Context) {
 		if h.SizeError != "" {
 			wait = sizeRetry
 		}
+		// A decommissioned host whose old versions are past their date is listed every hour, so that it can be deleted
+		// soon after S3 expires them (decision 063).
+		if d := h.Decommission; decommissioned(h) && d.GoneAt != nil && !now.Before(*d.GoneAt) && (h.Size == nil || !h.Size.Empty()) {
+			wait = sizeRetry
+		}
 		// Once more as soon as the first backup is there, so a new host's size and its jobs' show the same day; and as
 		// soon as a decommission is done, so the host's page shows what S3 still keeps of it.
 		if h.SizeTriedAt == nil || now.Sub(*h.SizeTriedAt) >= wait || (h.FirstBackupAt != nil && h.SizeTriedAt.Before(*h.FirstBackupAt)) ||
@@ -218,7 +223,7 @@ func (s *Server) measureDue(ctx context.Context) {
 }
 
 // measure lists one host's prefix and keeps the result. A decommissioned host has no repository, so no jobs to
-// measure; once its prefix is empty, its records are deleted.
+// measure; its size only says what S3 still keeps, which an admin waits for before deleting it (decision 063).
 func (s *Server) measure(ctx context.Context, fqdn string) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
 	defer cancel()
@@ -232,34 +237,9 @@ func (s *Server) measure(ctx context.Context, fqdn string) {
 		s.log.Error("recording the repository's size", "host", fqdn, "err", err)
 	}
 	if h, err := s.st.Q().GetHost(ctx, fqdn); err == nil && decommissioned(h) {
-		if failure == "" && sz.Empty() {
-			s.deleteDecommissioned(ctx, fqdn)
-		}
 		return
 	}
 	s.measureJobs(ctx, fqdn)
-}
-
-// deleteDecommissioned deletes every record of a decommissioned host once S3 keeps nothing under its prefix, old
-// versions included (decision 062). Its entries in the audit log stay, with one more that says what was deleted.
-func (s *Server) deleteDecommissioned(ctx context.Context, fqdn string) {
-	if !s.maintBusy.acquire(fqdn) {
-		return // the next measurement tries again
-	}
-	defer s.maintBusy.release(fqdn)
-	now := s.now()
-	if err := s.st.InTx(ctx, func(q *store.Q) error {
-		h, ok, err := q.DeleteDecommissionedHost(ctx, fqdn)
-		if err != nil || !ok { // added again meanwhile: it is a host again
-			return err
-		}
-		d := h.Decommission
-		return q.Audit(ctx, store.AuditEntry{Actor: systemActor.Name, Source: systemActor.Source, Action: "host.deleted", FQDN: fqdn,
-			Detail: map[string]any{"requested_by": d.RequestedBy, "requested_at": d.RequestedAt, "decommissioned_at": d.DoneAt,
-				"objects_deleted": d.Objects, "found_empty_at": now}})
-	}); err != nil {
-		s.log.Error("deleting a decommissioned host's records", "host", fqdn, "err", err)
-	}
 }
 
 // measureJobs asks restic what each of a host's jobs takes in its repository: restic stats --mode raw-data of the
@@ -634,6 +614,90 @@ func (s *Server) CancelDecommission(ctx context.Context, a Actor, fqdn string, i
 	})
 }
 
+// DeleteInput confirms the deletion of a host.
+type DeleteInput struct {
+	Confirm string `json:"confirm"` // the host's FQDN, typed out
+	Message string `json:"message"`
+}
+
+// DeleteHost deletes a host's records: only a decommissioned host's, once S3 keeps none of its data as the server last
+// measured it, and only when an admin asks, typing its FQDN. Nothing deletes a host by itself (decision 063). Its
+// entries in the audit log stay, with one more, host.deleted.
+func (s *Server) DeleteHost(ctx context.Context, a Actor, fqdn string, in DeleteInput) error {
+	if strings.TrimSpace(in.Confirm) != fqdn {
+		return &ValidationError{config.Problems{{Path: "confirm", Message: "type the host's FQDN, " + fqdn + ", to confirm"}}}
+	}
+	if !s.maintBusy.acquire(fqdn) {
+		return fmt.Errorf("Holdfast is working on %s's repository; try again in a minute: %w", fqdn, ErrConflict)
+	}
+	defer s.maintBusy.release(fqdn)
+	return s.st.InTx(ctx, func(q *store.Q) error {
+		h, err := q.LockHost(ctx, fqdn)
+		if err != nil {
+			return fmt.Errorf("host %s: %w", fqdn, err)
+		}
+		if why := deleteBlocked(h, s.set.IsVault()); why != "" {
+			return fmt.Errorf("%s cannot be deleted yet: %s: %w", fqdn, why, ErrConflict)
+		}
+		if err := q.DeleteHostRecords(ctx, fqdn); err != nil {
+			return err
+		}
+		d := h.Decommission
+		return q.Audit(ctx, store.AuditEntry{Actor: a.Name, Source: a.Source, Action: "host.deleted", FQDN: fqdn,
+			Detail: map[string]any{"message": in.Message, "requested_by": d.RequestedBy, "requested_at": d.RequestedAt,
+				"decommissioned_at": d.DoneAt, "objects_deleted": d.Objects, "found_empty_at": h.Size.At}})
+	})
+}
+
+// deleteBlocked says, in a sentence, why a host cannot be deleted yet, or nothing once it can: the steps before it, in
+// order, then what S3 still keeps. The API's view of a host carries it, and DeleteHost refuses with it.
+func deleteBlocked(h store.Host, vault bool) string {
+	day := func(t time.Time) string { return t.UTC().Format("2006-01-02") }
+	at := func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04 UTC") }
+	d := h.Decommission
+	switch {
+	case h.RemovedAt == nil && vault:
+		return "remove it first, once the server has removed all its jobs; then decommission it, which deletes its copies' repository after 7 days"
+	case h.RemovedAt == nil:
+		return "remove it first, then decommission it, which deletes its repository after 7 days"
+	case h.State != "retired":
+		return "it is removed, and waits for its agent to take the empty config; then decommission it, which deletes its repository after 7 days"
+	case d == nil:
+		return "decommission it first, which deletes its repository after 7 days"
+	case d.DoneAt == nil && d.Error != "":
+		return "the decommission could not delete its repository yet (" + d.Error + "); it is tried again"
+	case d.DoneAt == nil:
+		return "the decommission deletes its repository on " + at(d.DueAt) + "; it can be deleted once S3 keeps none of its data"
+	case h.Size == nil || h.Size.At.Before(*d.DoneAt):
+		return "S3 has not been listed since the decommission; that takes a minute"
+	case h.SizeError != "":
+		return "S3 could not be listed (" + h.SizeError + "); it is tried again within the hour"
+	case h.Size.Objects > 0:
+		return fmt.Sprintf("S3 still keeps %d objects under repos/%s/ (listed %s)", h.Size.Objects, h.FQDN, at(h.Size.At))
+	case !h.Size.Empty():
+		why := "S3 still keeps " + sizeText(h.Size.Noncurrent) + " of its old versions (listed " + at(h.Size.At) + ")"
+		if d.GoneAt != nil {
+			why += ", until its lifecycle rule expires them on " + day(*d.GoneAt)
+		}
+		return why + "; it can be deleted once none is left"
+	}
+	return ""
+}
+
+// sizeText prints bytes in binary units, as restic does.
+func sizeText(n int64) string {
+	const unit = 1024
+	if n < unit {
+		return fmt.Sprintf("%d B", n)
+	}
+	div, exp := int64(unit), 0
+	for m := n / unit; m >= unit; m /= unit {
+		div *= unit
+		exp++
+	}
+	return fmt.Sprintf("%.1f %ciB", float64(n)/float64(div), "KMGTPE"[exp])
+}
+
 // decommissionDue decommissions, in the background, each host whose wait is over.
 func (s *Server) decommissionDue(ctx context.Context) {
 	if !s.op.decommiting.CompareAndSwap(false, true) {
@@ -706,6 +770,18 @@ func (s *Server) apiRotate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) apiDeleteHost(w http.ResponseWriter, r *http.Request) {
+	var in DeleteInput
+	if !decode(w, r, &in) {
+		return
+	}
+	if err := s.DeleteHost(r.Context(), actorOf(r), r.PathValue("fqdn"), in); err != nil {
+		apiError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": r.PathValue("fqdn")})
 }
 
 func (s *Server) apiDecommission(w http.ResponseWriter, r *http.Request) {

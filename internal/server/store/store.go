@@ -395,7 +395,7 @@ func (q *Q) CreateHost(ctx context.Context, fqdn string, rev int64, now time.Tim
 const hostCols = `fqdn, state, added_revision, added_at, connected_at, first_backup_at, storage_checked_at, storage_findings,
 	storage_noncurrent_days, catalogue_refreshed_at, catalogue_error, prune_needed, retired_at,
 	(SELECT c.version FROM host_credentials c WHERE c.fqdn = hosts.fqdn), escrowed_version, escrowed_at, escrow_tried_at, escrow_error,
-	size_at, size_tried_at, size_current_bytes, size_noncurrent_bytes, size_objects, size_error, repo_key_retiring,
+	size_at, size_tried_at, size_current_bytes, size_noncurrent_bytes, size_objects, size_old_versions, size_error, repo_key_retiring,
 	decommission_requested_at, decommission_requested_by, decommission_due_at, decommission_tried_at, decommission_error,
 	decommissioned_at, decommissioned_objects, copied_at, copy_error,
 	rotation_requested_at, rotation_requested_by, rotation_message, rotation_tried_at, rotation_error`
@@ -413,7 +413,7 @@ func scanHost(row pgx.Row) (Host, error) {
 	err := row.Scan(&h.FQDN, &h.State, &h.AddedRevision, &h.AddedAt, &h.ConnectedAt, &h.FirstBackupAt, &checked, &findings,
 		&days, &h.CatalogueRefreshedAt, &h.CatalogueError, &h.PruneNeeded, &h.RemovedAt,
 		&credVersion, &h.Escrow.Version, &h.Escrow.At, &h.Escrow.TriedAt, &h.Escrow.Error,
-		&sizeAt, &h.SizeTriedAt, &sz.Current, &sz.Noncurrent, &sz.Objects, &h.SizeError, &h.RepoKeyRetiring,
+		&sizeAt, &h.SizeTriedAt, &sz.Current, &sz.Noncurrent, &sz.Objects, &sz.OldVersions, &h.SizeError, &h.RepoKeyRetiring,
 		&dReq, &d.RequestedBy, &dDue, &d.TriedAt, &d.Error, &d.DoneAt, &d.Objects, &h.CopiedAt, &h.CopyError,
 		&rotReq, &rot.RequestedBy, &rot.Message, &rot.TriedAt, &rot.Error)
 	if err != nil {

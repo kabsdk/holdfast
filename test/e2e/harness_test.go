@@ -841,7 +841,9 @@ type hostView struct {
 		Objects int        `json:"objects_deleted"`
 		GoneAt  *time.Time `json:"really_gone_at"`
 	} `json:"decommission"`
-	Problems []problem `json:"problems"`
+	Problems      []problem `json:"problems"`
+	Deletable     bool      `json:"deletable"`
+	DeleteBlocked string    `json:"delete_blocked"`
 }
 
 type problem struct {

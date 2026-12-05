@@ -24,14 +24,15 @@ type Size struct {
 	Noncurrent int64     `json:"noncurrent_bytes"` // old versions, kept until the lifecycle rule expires them
 	Objects    int       `json:"objects"`
 	At         time.Time `json:"measured_at"`
-	// OldVersions counts the old versions, delete markers aside. It is not kept: it only tells when a decommissioned
-	// prefix is empty.
-	OldVersions int `json:"-"`
+	// OldVersions counts the old versions, delete markers aside: a decommissioned host can be deleted only once there
+	// is none (decision 063).
+	OldVersions int `json:"old_versions"`
 }
 
 // Empty says whether the prefix holds no data at all: no current object and no old version. Delete markers do not
-// count: a lifecycle rule that expires only old versions leaves them for good, and they hold nothing.
-func (s Size) Empty() bool { return s.Objects == 0 && s.OldVersions == 0 }
+// count: a lifecycle rule that expires only old versions leaves them for good, and they hold nothing. The bytes count
+// too, for a size measured before the old versions were counted.
+func (s Size) Empty() bool { return s.Objects == 0 && s.OldVersions == 0 && s.Noncurrent == 0 }
 
 // Bucket does those things.
 type Bucket interface {

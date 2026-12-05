@@ -71,6 +71,27 @@ function DecommissionPanel({ host, done }) {
   </div>`;
 }
 
+// DeletePanel deletes a decommissioned agent that S3 keeps nothing of, with its name typed (decision 063).
+function DeletePanel({ host, done, deleted }) {
+  const [typed, setTyped] = useState('');
+  const [msg, setMsg] = useState('');
+  const act = useAction();
+  return html`<div class="panel">
+    <h3>Delete ${host.fqdn}</h3>
+    <p>This deletes the agent from Holdfast: its page, runs, snapshot list and credentials. S3 keeps none of its data. Its history stays in the audit log, and the name can be added again as a new agent.</p>
+    <label class="field"><span>Type the agent's name to confirm</span><input value=${typed} onInput=${(e) => setTyped(e.target.value)} autocomplete="off" /></label>
+    <label class="field"><span>Why (audit log)</span><input value=${msg} onInput=${(e) => setMsg(e.target.value)} /></label>
+    <div class="row">
+      <button class="danger" disabled=${act.busy || typed !== host.fqdn} onClick=${() => act.run(() => api.deleteHost(host.fqdn, { confirm: typed, message: msg })).then((r) => { if (r) deleted(); })}>Delete agent</button>
+      <button onClick=${done}>Close</button>
+    </div>
+    <${ErrorBox} error=${act.error} />
+  </div>`;
+}
+
+// notYet is the tip of a Delete agent that cannot run yet: the server's reason, as a sentence.
+const notYet = (h) => 'Cannot be deleted yet\n' + h.delete_blocked.charAt(0).toUpperCase() + h.delete_blocked.slice(1) + '.';
+
 // sizeText is a repository's size, and what S3 still keeps of what was deleted from it: what a rollback can bring back.
 function sizeText(s, days) {
   if (!s) return html`<span class="muted">not measured yet</span>`;
@@ -447,23 +468,30 @@ export function Host({ fqdn, reloadHosts, vault, settings }) {
   const events = usePoll(() => api.hostEvents(fqdn, 200), [fqdn]);
   if (host.error) return html`<${ErrorBox} error=${host.error} />`;
   if (!host.data) return html`<${Loading} what=${fqdn} />`;
-  if (host.data.decommission?.done_at) return html`<${Decommissioned} h=${host.data} events=${events} vault=${vault} settings=${settings} />`;
+  if (host.data.decommission?.done_at) return html`<${Decommissioned} h=${host.data} events=${events} reloadHosts=${reloadHosts} vault=${vault} settings=${settings} />`;
   return html`<${Agent} fqdn=${fqdn} host=${host} events=${events} reloadHosts=${reloadHosts} vault=${vault} settings=${settings} />`;
 }
 
 // Decommissioned is the page of an agent whose repository was deleted: what was deleted, what S3 still keeps of it until
-// the lifecycle rule expires it, and its runs. Nothing is left to configure or run. Once S3 keeps nothing, the server
-// deletes the agent's record, and its history is in the audit log (spec §3.5).
-function Decommissioned({ h, events, vault, settings }) {
+// the lifecycle rule expires it, and its runs. Nothing is left to configure or run. Once S3 keeps nothing, an admin can
+// delete the agent; until then the server says why not, and its history stays in the audit log (spec §3.5).
+function Decommissioned({ h, events, reloadHosts, vault, settings }) {
   const d = h.decommission;
+  const [panel, setPanel] = useState(false);
   return html`
-    <h1 class="row" style="gap:.6rem"><span class="wrap">${h.fqdn}</span><${Pill}>decommissioned<//></h1>
+    <div class="spread">
+      <h1 class="row" style="gap:.6rem"><span class="wrap">${h.fqdn}</span><${Pill}>decommissioned<//></h1>
+      ${can(h, 'host.decommission') && html`<button class="danger" aria-disabled=${h.deletable ? null : 'true'} data-tip=${h.deletable ? null : notYet(h)}
+        onClick=${() => { if (h.deletable) setPanel(true); }}>Delete agent…</button>`}
+    </div>
+    ${panel && html`<${DeletePanel} host=${h} done=${() => setPanel(false)} deleted=${() => { reloadHosts(); go('/'); }} />`}
     <dl class="facts box" aria-label="Decommission">
       <dt>Decommission</dt><dd>done ${fmtTime(d.done_at)}: ${d.objects_deleted || 0} objects deleted, as ${d.requested_by} asked</dd>
       <dt>Old versions</dt><dd>${h.size ? html`<span data-tip=${'Measured ' + fmtTime(h.size.measured_at)}>${bytes(h.size.noncurrent_bytes)} kept by S3</span>` : html`<span class="muted">not measured yet</span>`};
         really gone ${d.really_gone_at ? fmtDay(d.really_gone_at) : 'when the lifecycle rule expires them'}</dd>
+      <dt>Delete</dt><dd>${h.deletable ? 'S3 keeps none of its data: an admin can delete the agent' : html`not yet: ${h.delete_blocked}`}</dd>
     </dl>
-    <p class="muted">Holdfast deletes this agent's record once S3 keeps none of its data. Its history stays in the <a href=${link('audit', h.fqdn)}>audit log</a>.${!vault && h.offsite ? html` Its off-site copies follow their own retention: <a href=${offsiteLink('agents', h.fqdn)}>off-site pages</a>.` : ''}</p>
+    <p class="muted">Holdfast deletes nothing by itself: the agent stays until an admin deletes it. Its history stays in the <a href=${link('audit', h.fqdn)}>audit log</a>.${!vault && h.offsite ? html` Its off-site copies follow their own retention: <a href=${offsiteLink('agents', h.fqdn)}>off-site pages</a>.` : ''}</p>
     ${events.data ? html`<${Runs} host=${h} events=${events.data} cycle=${settings?.maintenance?.check_cycle_days || 30} />` : html`<${Loading} what="runs" />`}`;
 }
 
@@ -520,6 +548,8 @@ function Agent({ fqdn, host, events, reloadHosts, vault, settings }) {
           } },
           can(h, 'host.decommission') && h.state === 'retired' && !h.decommission && { label: 'Decommission…', danger: true, run: () => setPanel('decommission') },
           can(h, 'host.decommission') && h.decommission && !h.decommission.done_at && { label: 'Cancel the decommission', run: () => act.run(() => api.cancelDecommission(h.fqdn, {})).then(refresh) },
+          // Always there for an admin, greyed out with what is left to do first (decision 063).
+          can(h, 'host.decommission') && { label: 'Delete agent…', danger: true, disabled: !h.deletable, tip: h.deletable ? null : notYet(h), run: () => setPanel('delete') },
         ]} />
       </div>
     </div>
@@ -528,6 +558,7 @@ function Agent({ fqdn, host, events, reloadHosts, vault, settings }) {
     ${panel === 'enroll' && html`<${EnrollPanel} host=${h} done=${() => setPanel('')} />`}
     ${panel === 'rotate' && html`<${RotatePanel} host=${h} done=${() => { setPanel(''); refresh(); }} />`}
     ${panel === 'decommission' && html`<${DecommissionPanel} host=${h} done=${() => { setPanel(''); refresh(); }} />`}
+    ${panel === 'delete' && html`<${DeletePanel} host=${h} done=${() => setPanel('')} deleted=${() => { reloadHosts(); go('/'); }} />`}
     ${panel === 'offsite' && html`<${OffsiteRestore} host=${h} done=${() => setPanel('')} />`}
     <${Banners} host=${h} onAck=${() => act.run(() => api.acknowledge(h.fqdn)).then(refresh)} />
 

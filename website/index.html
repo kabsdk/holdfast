@@ -783,7 +783,7 @@ dnf install ./holdfast-restic-*.rpm ./holdfast-agent-*.rpm    <span class="c"># 
       <li><strong>runs revision N, not M</strong> (the problem <code>drift</code>) means the agent does not run its current config revision. The server sends it again.</li>
       <li>The rarer actions are in the agent's <strong>⋯</strong> menu, described with their tasks: <a href="#deleting">Deleting</a>, <a href="#compromised">A compromised host</a>, <a href="#rollback">Rolling a repository back</a> and <a href="#decommission">Decommissioning</a>.</li>
     </ul>
-    <p>An agent cannot be renamed: add the new name, then remove and decommission the old one.</p>
+    <p>An agent cannot be renamed: add the new name, then remove, decommission and delete the old one.</p>
   </div>
 
   <div class="sub" id="jobs">
@@ -1191,7 +1191,8 @@ restic -r s3:https://s3.example.com/holdfast/repos/web01.example.com key remove 
   <div class="sub" id="decommission">
     <h3>Decommissioning</h3>
     <p>Removing an agent (⋯ › <strong>Remove agent…</strong>) never deletes data. To delete its backups, an admin then chooses ⋯ › <strong>Decommission…</strong>, types its name and <strong>Decommission after 7 days</strong>; ⋯ › <strong>Cancel the decommission</strong> stops it until then. Afterwards S3 keeps the old versions until the lifecycle rule expires them; the agent page gives the date. Holdfast cannot roll a decommissioned repository back: until then, only your storage admin can restore those versions, outside Holdfast. An agent added again with that name starts over.</p>
-    <p>Until S3 keeps none of its data, the agent stays on the Overview, marked decommissioned. Its page shows what was deleted, what S3 still keeps in old versions and the date they are gone, with its runs; there is nothing left to configure or run. Holdfast measures the prefix once a day, and once no version is left under <code>repos/&lt;agent&gt;/</code>, it deletes the agent's record: its page, runs and snapshot list go, and a search no longer finds it. The <strong>Audit log</strong> keeps its entries, with a last one, <code>host.deleted</code>; type the agent's name under <strong>Agent</strong> to see them.</p>
+    <p>The agent then stays on the Overview, marked decommissioned, until an admin deletes it: Holdfast deletes nothing by itself. Its page shows what was deleted, what S3 still keeps in old versions and the date they are gone, with its runs; there is nothing left to configure or run. Holdfast lists the prefix once a day, and every hour after that date. Once no version is left under <code>repos/&lt;agent&gt;/</code>, <strong>Delete agent…</strong> on its page is no longer greyed out: type its name and <strong>Delete agent</strong> (<code>holdfast agent delete &lt;agent&gt; --confirm &lt;agent&gt;</code>). Its page, runs and snapshot list go, and a search no longer finds it. The <strong>Audit log</strong> keeps its entries, with a last one, <code>host.deleted</code>; type the agent's name under <strong>Agent</strong> to see them.</p>
+    <p><strong>Delete agent…</strong> is in every agent's ⋯ menu for admins, greyed out until the agent can be deleted; its tip says what comes first: remove it, then decommission it, then wait for S3. <code>holdfast agent show</code> says the same for a removed agent.</p>
   </div>
 
   <div class="sub" id="outside">
@@ -1235,6 +1236,7 @@ restic -r s3:https://s3.example.com/holdfast/repos/web01.example.com key remove 
 <tr><td>holdfast agent connection test &lt;agent&gt; &lt;name&gt;</td><td><p>Have the agent connect, as it would to back up, and show what it finds</p><ul class="plain"><li><code>--wait duration</code> how long to wait for the agent&#39;s answer (default 1m0s)</li></ul></td></tr>
 <tr><td>holdfast agent days &lt;agent&gt;</td><td><p>Each job&#39;s backups on each of the last days (the agent page&#39;s squares)</p><ul class="plain"><li><code>--days int</code> how many days, today included, up to 92 (default 14)</li><li><code>--tz string</code> the time zone the days are in, such as Europe/Copenhagen (default: this machine&#39;s)</li></ul></td></tr>
 <tr><td>holdfast agent decommission &lt;agent&gt;</td><td><p>Admin: delete a removed agent&#39;s repository after 7 days (--cancel stops it); needs --confirm &lt;agent&gt;</p><ul class="plain"><li><code>--cancel</code> cancel a decommission that is still waiting</li><li><code>--confirm string</code> the agent&#39;s name, typed to confirm</li><li><code>-m, --message string</code> why, for the audit log</li></ul></td></tr>
+<tr><td>holdfast agent delete &lt;agent&gt;</td><td><p>Admin: delete a decommissioned agent once S3 keeps none of its data (agent show says when); its audit log stays; needs --confirm &lt;agent&gt;</p><ul class="plain"><li><code>--confirm string</code> the agent&#39;s name, typed to confirm</li><li><code>-m, --message string</code> why, for the audit log</li></ul></td></tr>
 <tr><td>holdfast agent enroll-code &lt;agent&gt;</td><td><p>Issue a new 15-minute enrollment code (revokes the open one)</p></td></tr>
 <tr><td>holdfast agent events &lt;agent&gt;</td><td><p>Recent runs on an agent</p></td></tr>
 <tr><td>holdfast agent import &lt;agent&gt; --escrow-file &lt;file&gt;</td><td><p>Add an agent back from its decrypted escrow file, with its repository and password, when no export has it (admin)</p><p>Add an agent back from its escrow file, decrypted with the offline key (age -d -i key.txt escrow/&lt;agent&gt;.age), when the server was rebuilt without an export that has it. The repository stays; the password must open it. The agent gets no job: set them again. --escrow-file - reads the file from stdin. Its contents are never printed.</p><ul class="plain"><li><code>--escrow-file string</code> the agent&#39;s escrow file, decrypted; - for stdin</li><li><code>-m, --message string</code> revision message</li></ul></td></tr>
@@ -1589,6 +1591,7 @@ GET  /api/v1/agents/{agent}                 DELETE /api/v1/agents/{agent}      <
 POST /api/v1/agents/import                  <span class="c"># from an escrow file</span>
 POST /api/v1/agents/{agent}/enrollment-code · /rotate · /acknowledge
 POST /api/v1/agents/{agent}/decommission    DELETE …/decommission              <span class="c"># cancel</span>
+POST /api/v1/agents/{agent}/delete          <span class="c"># a decommissioned agent, once S3 keeps none of its data</span>
 PUT  /api/v1/agents/{agent}/jobs/{job}      DELETE …/jobs/{job}
 POST /api/v1/agents/{agent}/jobs            <span class="c"># several jobs in one revision</span>
 POST /api/v1/agents/{agent}/jobs/{job}/check · /run · /keep-longer

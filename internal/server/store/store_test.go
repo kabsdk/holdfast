@@ -14,6 +14,7 @@ import (
 
 	"github.com/kabsdk/holdfast/internal/config"
 	"github.com/kabsdk/holdfast/internal/server/creds"
+	"github.com/kabsdk/holdfast/internal/server/storage"
 )
 
 // testStore creates a fresh database for one test on the server named by HOLDFAST_TEST_PG
@@ -324,10 +325,10 @@ func TestJobSizes(t *testing.T) {
 	}
 }
 
-// Decision 062: a decommissioned host's records are deleted with it. Every table that holds a host's rows is in
-// hostRecords, or keeps them on purpose: the audit log, and host_desired with the config revisions. A host that is in
-// use, or whose decommission still waits, is left alone; the audit log keeps naming a deleted one.
-func TestDeleteDecommissionedHost(t *testing.T) {
+// Decisions 062 and 063: a deleted host's records go with it. Every table that holds a host's rows is in hostRecords,
+// or keeps them on purpose: the audit log, and host_desired with the config revisions. Which host may be deleted is the
+// server's to check (deleteBlocked); the audit log keeps naming a deleted one.
+func TestDeleteHostRecords(t *testing.T) {
 	s, ctx := testStore(t), context.Background()
 	q := s.Q()
 	rows, err := s.pool.Query(ctx, `SELECT DISTINCT table_name::text FROM information_schema.columns
@@ -351,25 +352,28 @@ func TestDeleteDecommissionedHost(t *testing.T) {
 	}
 	must(t, q.CreateEnrollmentCode(ctx, "00000000-0000-0000-0000-000000000001", fqdn, creds.HashToken("C1"), now, now.Add(15*time.Minute), "local:root"))
 	must(t, q.Audit(ctx, AuditEntry{Actor: "local:root", Source: "cli", Action: "host.add", FQDN: fqdn}))
-
-	refused := func(why string) {
-		t.Helper()
-		if _, ok, err := q.DeleteDecommissionedHost(ctx, fqdn); ok || err != nil {
-			t.Fatalf("%s: deleted %v, %v", why, ok, err)
-		}
-	}
-	refused("a host in use")
 	must(t, q.MarkRemoved(ctx, fqdn, now))
 	must(t, q.RetireHost(ctx, fqdn))
-	refused("a removed host")
 	must(t, q.RequestDecommission(ctx, fqdn, "ada", now, now.Add(7*24*time.Hour)))
-	refused("a decommission that waits")
-	must(t, q.MarkDecommissioned(ctx, fqdn, now.Add(7*24*time.Hour), 42))
 
-	h, ok, err := q.DeleteDecommissionedHost(ctx, fqdn)
-	if err != nil || !ok || h.Decommission == nil || h.Decommission.Objects != 42 || h.Decommission.RequestedBy != "ada" {
-		t.Fatalf("deleting a decommissioned host: %v %v %+v", ok, err, h.Decommission)
+	// The old versions are counted, and kept: an empty prefix is no current object and no old version. A decommission
+	// clears the size until the next listing.
+	must(t, q.RecordSize(ctx, fqdn, storage.Size{Noncurrent: 2 << 20, OldVersions: 9}, now, ""))
+	if h, _ := q.GetHost(ctx, fqdn); h.Size == nil || h.Size.OldVersions != 9 || h.Size.Empty() {
+		t.Fatalf("size: %+v", h.Size)
 	}
+	must(t, q.MarkDecommissioned(ctx, fqdn, now.Add(7*24*time.Hour), 42))
+	if h, _ := q.GetHost(ctx, fqdn); h.Size != nil {
+		t.Fatalf("the size before the decommission stays: %+v", h.Size)
+	}
+
+	must(t, s.InTx(ctx, func(q *Q) error {
+		h, err := q.LockHost(ctx, fqdn)
+		if err != nil || h.Decommission == nil || h.Decommission.Objects != 42 || h.Decommission.RequestedBy != "ada" {
+			t.Fatalf("locking the host: %v %+v", err, h.Decommission)
+		}
+		return q.DeleteHostRecords(ctx, fqdn)
+	}))
 	if _, err := q.GetHost(ctx, fqdn); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("the host is still there: %v", err)
 	}
@@ -382,7 +386,7 @@ func TestDeleteDecommissionedHost(t *testing.T) {
 	if list, _ := q.ListAudit(ctx, fqdn, 10); len(list) != 1 {
 		t.Fatalf("the audit log keeps its entries: %+v", list)
 	}
-	must(t, q.Audit(ctx, AuditEntry{Actor: "system", Source: "server", Action: "host.deleted", FQDN: fqdn}))
+	must(t, q.Audit(ctx, AuditEntry{Actor: "ada", Source: "ui", Action: "host.deleted", FQDN: fqdn}))
 	if hosts, err := q.AuditHosts(ctx); err != nil || !slices.Equal(hosts, []string{fqdn, other}) {
 		t.Fatalf("the audit log is about %v (%v), want both hosts", hosts, err)
 	}
