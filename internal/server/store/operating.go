@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
@@ -65,7 +64,7 @@ func (q *Q) RecordSize(ctx context.Context, fqdn string, s storage.Size, now tim
 		return err
 	}
 	_, err := q.db.Exec(ctx, `UPDATE hosts SET size_at = $2, size_tried_at = $2, size_error = '', size_current_bytes = $3,
-		size_noncurrent_bytes = $4, size_objects = $5 WHERE fqdn = $1`, fqdn, now, s.Current, s.Noncurrent, s.Objects)
+		size_noncurrent_bytes = $4, size_objects = $5, size_old_versions = $6 WHERE fqdn = $1`, fqdn, now, s.Current, s.Noncurrent, s.Objects, s.OldVersions)
 	return err
 }
 
@@ -201,7 +200,7 @@ func (q *Q) RecordDecommissionFailure(ctx context.Context, fqdn string, now time
 func (q *Q) MarkDecommissioned(ctx context.Context, fqdn string, now time.Time, objects int) error {
 	if _, err := q.db.Exec(ctx, `UPDATE hosts SET decommissioned_at = $2, decommissioned_objects = $3, decommission_tried_at = $2,
 		decommission_error = '', escrowed_version = NULL, escrowed_at = NULL, escrow_error = '', size_at = NULL, size_error = '',
-		size_current_bytes = 0, size_noncurrent_bytes = 0, size_objects = 0, prune_needed = false, repo_key_retiring = '',
+		size_current_bytes = 0, size_noncurrent_bytes = 0, size_objects = 0, size_old_versions = 0, prune_needed = false, repo_key_retiring = '',
 		repo_keys_known = '{}', repo_keys_foreign = '{}', rotation_requested_at = NULL, rotation_requested_by = '',
 		rotation_message = '', rotation_tried_at = NULL, rotation_error = ''
 		WHERE fqdn = $1`, fqdn, now, objects); err != nil {
@@ -217,37 +216,33 @@ func (q *Q) MarkDecommissioned(ctx context.Context, fqdn string, now time.Time, 
 	return err
 }
 
-// hostRecords are the tables that hold rows of a host, children before hosts itself. DeleteDecommissionedHost empties
-// each; audit_log keeps them, and host_desired is part of the config revisions, which stay too.
+// hostRecords are the tables that hold rows of a host, children before hosts itself. DeleteHostRecords empties each;
+// audit_log keeps them, and host_desired is part of the config revisions, which stay too.
 var hostRecords = []string{"gateway_grants", "enrollment_codes", "agents", "host_credentials", "events", "job_status",
 	"run_counters", "commands", "m1_check_runs", "maintenance_runs", "snapshots", "pending_deletions", "rollbacks",
 	"primary_deleted", "pg_passwords", "job_sizes", "hosts"}
 
-// DeleteDecommissionedHost deletes every record of a host whose decommission is done, and returns the host as it was. A
-// host that is not decommissioned, or was added again meanwhile, is left alone: ok is false.
-func (q *Q) DeleteDecommissionedHost(ctx context.Context, fqdn string) (h Host, ok bool, err error) {
-	h, err = scanHost(q.db.QueryRow(ctx, `SELECT `+hostCols+` FROM hosts
-		WHERE fqdn = $1 AND state = 'retired' AND decommissioned_at IS NOT NULL FOR UPDATE`, fqdn))
-	if errors.Is(err, ErrNotFound) {
-		return h, false, nil
-	}
-	if err != nil {
-		return h, false, err
-	}
+// LockHost returns one host and holds its row until the transaction ends, so what is checked on it stays true.
+func (q *Q) LockHost(ctx context.Context, fqdn string) (Host, error) {
+	return scanHost(q.db.QueryRow(ctx, `SELECT `+hostCols+` FROM hosts WHERE fqdn = $1 FOR UPDATE`, fqdn))
+}
+
+// DeleteHostRecords deletes every record of a host, its entries in the audit log aside. The server deletes only a
+// decommissioned host's, once S3 keeps none of its data, when an admin asks (decision 063).
+func (q *Q) DeleteHostRecords(ctx context.Context, fqdn string) error {
 	for _, table := range hostRecords {
 		where := `fqdn = $1`
 		if table == "gateway_grants" {
 			where = `reader = $1 OR repo = $1`
 		}
 		if _, err := q.db.Exec(ctx, `DELETE FROM `+table+` WHERE `+where, fqdn); err != nil {
-			return h, false, fmt.Errorf("deleting %s's rows in %s: %w", fqdn, table, err)
+			return fmt.Errorf("deleting %s's rows in %s: %w", fqdn, table, err)
 		}
 	}
-	return h, true, nil
+	return nil
 }
 
-// AuditHosts are the hosts the audit log can be about: those that exist, and those deleted after their
-// decommission, whose entries stay.
+// AuditHosts are the hosts the audit log can be about: those that exist, and those deleted, whose entries stay.
 func (q *Q) AuditHosts(ctx context.Context) ([]string, error) {
 	rows, err := q.db.Query(ctx, `SELECT fqdn FROM hosts UNION SELECT fqdn FROM audit_log WHERE action = 'host.deleted' ORDER BY 1`)
 	if err != nil {

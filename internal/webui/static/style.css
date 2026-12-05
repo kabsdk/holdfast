@@ -83,6 +83,7 @@ button.danger { background: var(--err); border-color: var(--err); color: #fff; }
 button.warn { background: #b26b00; border-color: #b26b00; color: #fff; }
 button.small, .button.small { padding: .2rem .55rem; font-size: 12.5px; }
 button:disabled { opacity: .5; cursor: default; }
+button[aria-disabled="true"] { opacity: .5; cursor: not-allowed; }
 input, select, textarea { font: inherit; padding: .35rem .5rem; border: 1px solid #c8ced9; border-radius: 6px; background: #fff; }
 textarea { width: 100%; min-height: 5rem; font-family: ui-monospace, Menlo, monospace; font-size: 12.5px; }
 label.field { display: block; margin: .6rem 0; }
@@ -158,6 +159,7 @@ button.icon { display: inline-flex; align-items: center; justify-content: center
 .menu-item:hover { background: #f2f4f8; text-decoration: none; }
 .menu-item.danger { color: var(--err); background: none; border: 0; }
 .menu-item.danger:hover { background: var(--err-bg); }
+.menu-item[aria-disabled="true"], .menu-item[aria-disabled="true"]:hover { color: var(--muted); background: none; cursor: not-allowed; }
 .menu-sep { height: 1px; background: var(--line); margin: 4px 0; }
 
 /* Squares: the agent page's days, and the job page's calendar of restore points. Hover any for its tooltip. */

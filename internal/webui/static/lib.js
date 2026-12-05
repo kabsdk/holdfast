@@ -276,6 +276,11 @@ export function Menu({ label, items }) {
     </button>
     ${open && html`<div class="menu-pop" role="menu" ref=${pop}>${list.map((it, i) => it === '-'
       ? html`<div key=${i} class="menu-sep" role="separator"></div>`
+      : it.disabled
+        // Greyed out, with why in its tip: aria-disabled rather than disabled, so the pointer and the keyboard still
+        // reach it and the tip shows.
+        ? html`<button key=${i} type="button" role="menuitem" aria-disabled="true" class="menu-item" data-tip=${it.tip || null}>
+            <span>${it.label}</span></button>`
       : it.href
         ? html`<a key=${i} role="menuitem" class=${'menu-item' + (it.danger ? ' danger' : '')} href=${it.href} onClick=${() => setOpen(false)}>
             <span>${it.label}</span>${it.count != null ? html`<span class="muted">${it.count}</span>` : null}</a>`

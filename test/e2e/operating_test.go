@@ -208,6 +208,9 @@ func TestDecommission(t *testing.T) {
 	}
 	e.cli("agent", "remove", fqdn)
 	waitFor(t, "the host to be retired", time.Minute, func() bool { return e.host(fqdn).State == "retired" })
+	if out := string(e.cliText("agent", "show", fqdn)); !strings.Contains(out, "to delete it: decommission it first") {
+		t.Fatalf("agent show of a removed agent says what deleting it takes:\n%s", out)
+	}
 	if out, err := e.cliErr("agent", "decommission", fqdn, "--confirm", "dec01"); err == nil || !strings.Contains(string(out), "FQDN") {
 		t.Fatalf("decommission without the FQDN typed: %v %s", err, out)
 	}
@@ -252,13 +255,19 @@ func TestDecommission(t *testing.T) {
 	}
 	t.Logf("decommissioned: %d objects deleted; S3 keeps %d versions", h.Decommission.Objects, versions)
 
-	// Until S3 keeps none of it, the agent stays, decommissioned, and says what S3 still keeps (decision 062).
+	// Until S3 keeps none of it, the agent cannot be deleted, and says why: what S3 still keeps (decision 063).
 	waitFor(t, "the size after the decommission", 3*time.Minute, func() bool {
 		s := e.host(fqdn).Size
 		return s != nil && s.Objects == 0 && s.Noncurrent > 0
 	})
-	if out := string(e.cliText("agent", "show", fqdn)); !strings.Contains(out, "S3 still keeps") || !strings.Contains(out, "deletes this agent's record once S3 keeps none") {
+	if h := e.host(fqdn); h.Deletable || !strings.Contains(h.DeleteBlocked, "S3 still keeps") {
+		t.Fatalf("deletable while S3 keeps old versions: %v %q", h.Deletable, h.DeleteBlocked)
+	}
+	if out := string(e.cliText("agent", "show", fqdn)); !strings.Contains(out, "not deletable yet: S3 still keeps") {
 		t.Fatalf("agent show of a decommissioned agent:\n%s", out)
+	}
+	if out, err := e.cliErr("agent", "delete", fqdn, "--confirm", fqdn); err == nil || !strings.Contains(string(out), "S3 still keeps") {
+		t.Fatalf("deleted while S3 keeps old versions: %v %s", err, out)
 	}
 	t.Run("UI", func(t *testing.T) {
 		ctx := newBrowser(t)
@@ -268,7 +277,14 @@ func TestDecommission(t *testing.T) {
 		waitText(t, ctx, "repository deleted")
 		open(t, ctx, "#/agents/"+fqdn)
 		waitText(t, ctx, "kept by S3")
-		waitText(t, ctx, "deletes this agent's record once S3 keeps none of its data")
+		waitText(t, ctx, "not yet: S3 still keeps")
+		waitText(t, ctx, "Holdfast deletes nothing by itself")
+		var del []string
+		run(t, ctx, "the Delete agent button", chromedp.Evaluate(`(() => { const b = [...document.querySelectorAll('button')].find((x) => x.textContent.includes('Delete agent'));
+			return b ? [b.getAttribute('aria-disabled') || '', b.getAttribute('data-tip') || ''] : []; })()`, &del))
+		if len(del) != 2 || del[0] != "true" || !strings.Contains(del[1], "S3 still keeps") {
+			t.Fatalf("Delete agent… while S3 keeps old versions: %q, want greyed out with why", del)
+		}
 		run(t, ctx, "its runs", chromedp.WaitVisible(`#runs-h`, chromedp.ByQuery))
 		var n int
 		run(t, ctx, "look for jobs and actions", chromedp.Evaluate(`document.querySelectorAll('#jobs-h, [aria-label="More agent actions"]').length`, &n))
@@ -293,8 +309,34 @@ func TestDecommission(t *testing.T) {
 	if cur, versions := e.objects(prefix); cur != 0 || versions != 0 {
 		t.Fatalf("left under %s: %d current objects, %d versions", prefix, cur, versions)
 	}
+	// The next day's listing finds it empty: the agent can be deleted, and stays until an admin does.
 	e.restartServer([]string{"HOLDFAST_TEST_NOW_OFFSET=240h"}, "-test")
-	waitFor(t, "the agent's record to be deleted", 3*time.Minute, func() bool {
+	waitFor(t, "the agent to be deletable", 3*time.Minute, func() bool { return e.host(fqdn).Deletable })
+	if out := string(e.cliText("agent", "show", fqdn)); !strings.Contains(out, "holdfast agent delete "+fqdn) {
+		t.Fatalf("agent show of a deletable agent:\n%s", out)
+	}
+	t.Run("UI delete", func(t *testing.T) {
+		ctx := newBrowser(t)
+		errs := jsErrors(ctx)
+		run(t, ctx, "log in", chromedp.Navigate(e.rootLink()), chromedp.WaitVisible(`nav.side`, chromedp.ByQuery))
+		open(t, ctx, "#/agents/"+fqdn)
+		waitText(t, ctx, "S3 keeps none of its data")
+		clickText(t, ctx, "button", "Delete agent…")
+		field(t, ctx, "Type the agent's name", fqdn)
+		field(t, ctx, "Why", "e2e")
+		run(t, ctx, "delete it", chromedp.Click(`.panel button.danger`, chromedp.ByQuery), chromedp.WaitNotPresent(`.panel`, chromedp.ByQuery))
+		run(t, ctx, "back on the Overview, without the agent", chromedp.WaitVisible(`nav.side`, chromedp.ByQuery),
+			chromedp.WaitNotPresent(`.hostrow a[href="#/agents/`+fqdn+`"]`, chromedp.ByQuery))
+		var hash string
+		run(t, ctx, "the page", chromedp.Evaluate(`location.hash`, &hash))
+		if hash != "#/" {
+			t.Fatalf("after the deletion the UI is at %q, want the Overview", hash)
+		}
+		if errs := errs(); len(errs) > 0 {
+			t.Fatalf("JavaScript errors: %v", errs)
+		}
+	})
+	waitFor(t, "the agent to be gone", 30*time.Second, func() bool {
 		out, err := e.cliErr("agent", "show", fqdn)
 		return err != nil && strings.Contains(string(out), "not found")
 	})

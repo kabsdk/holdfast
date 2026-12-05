@@ -215,9 +215,10 @@ func TestDecommission(t *testing.T) {
 	}
 }
 
-// Decision 062: a decommissioned host stays while S3 keeps old versions of its repository, and its records are deleted
-// once S3 keeps none. The people who saw it still see its audit entries, and its name added again is a new host.
-func TestDecommissionedHostIsDeleted(t *testing.T) {
+// Decision 063: nothing deletes a host by itself. An admin deletes a decommissioned one once S3 keeps none of its data;
+// until then the view says why not, step by step, and so does the refusal. The people who saw it still see its audit
+// entries, and its name added again is a new host.
+func TestDeleteHost(t *testing.T) {
 	now := time.Date(2026, 11, 22, 10, 0, 0, 0, time.UTC)
 	const fqdn = "old01.example.com"
 	b := &storage.MemBucket{Sizes: map[string]storage.Size{fqdn: {Current: 3 << 20, Objects: 9}}}
@@ -238,57 +239,88 @@ func TestDecommissionedHostIsDeleted(t *testing.T) {
 			time.Sleep(10 * time.Millisecond)
 		}
 	}
+	// blocked checks that the host cannot be deleted, and that the view and the refusal say why, in the same words.
+	blocked := func(step, why string) {
+		t.Helper()
+		v, err := s.Host(ctx, fqdn)
+		if err != nil || v.Deletable || !strings.Contains(v.DeleteBlocked, why) {
+			t.Fatalf("%s: deletable %v, %q (%v); want %q", step, v.Deletable, v.DeleteBlocked, err, why)
+		}
+		if err := s.DeleteHost(ctx, root, fqdn, DeleteInput{Confirm: fqdn}); !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), why) {
+			t.Fatalf("%s: deleted, or refused without the reason: %v", step, err)
+		}
+	}
+	blocked("in use", "remove it first, then decommission it")
+	var ve *ValidationError
+	if err := s.DeleteHost(ctx, root, fqdn, DeleteInput{Confirm: "old01"}); !errors.As(err, &ve) {
+		t.Fatalf("the FQDN must be typed: %v", err)
+	}
 	if _, err := s.RemoveHost(ctx, root, fqdn, RemoveInput{}); err != nil {
 		t.Fatal(err)
 	}
+	blocked("removed", "decommission it first")
 	if _, err := s.Decommission(ctx, root, fqdn, DecommissionInput{Confirm: fqdn}); err != nil {
 		t.Fatal(err)
 	}
-	// An empty prefix deletes nothing before the decommission is done.
-	b.Sizes[fqdn] = storage.Size{}
-	measure()
-	if _, err := s.Host(ctx, fqdn); err != nil {
-		t.Fatalf("a host whose decommission waits was deleted: %v", err)
+	blocked("decommission waiting", "the decommission deletes its repository on 2026-11-29 10:00 UTC")
+	if err := s.st.Q().RecordStorageCheck(ctx, fqdn, storage.Report{CheckedAt: now, Findings: []storage.Finding{}, NoncurrentDays: 30}); err != nil {
+		t.Fatal(err)
 	}
 	now = now.Add(DecommissionWait)
 	s.decommissionDue(ctx)
 	for s.op.decommiting.Load() {
 		time.Sleep(10 * time.Millisecond)
 	}
+	blocked("decommissioned, not listed since", "S3 has not been listed since the decommission")
 
-	// Measured at once after the decommission: S3 keeps old versions, so the host stays, and says how much.
+	// Listed at once: S3 keeps old versions until 30 days after the decommission.
 	b.Sizes[fqdn] = storage.Size{Noncurrent: 2 << 20, OldVersions: 9}
 	measure()
+	blocked("old versions", "S3 still keeps 2.0 MiB of its old versions (listed 2026-11-29 10:00 UTC), until its lifecycle rule expires them on 2026-12-29")
+
+	// The day they expire, the server lists the prefix every hour; old versions without bytes still count.
+	now = time.Date(2026, 12, 29, 10, 30, 0, 0, time.UTC)
+	b.Sizes[fqdn] = storage.Size{OldVersions: 1}
+	measure()
+	blocked("an empty old version", "S3 still keeps 0 B of its old versions")
+	b.Sizes[fqdn] = storage.Size{} // delete markers may be left; they hold nothing
+	now = now.Add(time.Hour)
+	measure()
 	v, err := s.Host(ctx, fqdn)
-	if err != nil || v.Size == nil || v.Size.Noncurrent != 2<<20 || v.Decommission == nil || v.Decommission.DoneAt == nil {
-		t.Fatalf("after the decommission: %v %+v %+v", err, v.Size, v.Decommission)
+	if err != nil || !v.Deletable || v.DeleteBlocked != "" {
+		t.Fatalf("an hour later, S3 keeps none of it: %v %v %q", err, v.Deletable, v.DeleteBlocked)
+	}
+	// And it stays, however long, until an admin deletes it.
+	now = now.Add(60 * 24 * time.Hour)
+	measure()
+	if _, err := s.Host(ctx, fqdn); err != nil {
+		t.Fatalf("the host was deleted by itself: %v", err)
 	}
 
-	// A day later the lifecycle rule has expired them. Delete markers may be left; they hold nothing.
-	b.Sizes[fqdn] = storage.Size{}
-	now = now.Add(24 * time.Hour)
-	measure()
-	if _, err := s.Host(ctx, fqdn); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("the host is still there: %v", err)
-	}
 	h := s.APIHandler(false)
+	team := Actor{Name: "ola", Source: "cli", Groups: []string{"old-team"}}
+	if code, _ := apiAs(t, h, team, "POST", "/api/v1/agents/"+fqdn+"/delete", map[string]any{"confirm": fqdn}); code != 403 {
+		t.Fatalf("a viewer deletes the host: %d", code)
+	}
+	if code, body := apiAs(t, h, root, "POST", "/api/v1/agents/"+fqdn+"/delete", map[string]any{"confirm": fqdn, "message": "rack 4 is gone"}); code != 200 {
+		t.Fatalf("an admin deletes the host: %d %s", code, body)
+	}
 	if code, _ := apiAs(t, h, root, "GET", "/api/v1/agents/"+fqdn, nil); code != 404 {
 		t.Fatalf("GET the deleted host: %d", code)
 	}
 
 	// Its entries stay in the audit log, for the people who saw the host, and no one else.
-	team := Actor{Name: "ola", Source: "cli", Groups: []string{"old-team"}}
 	var audit []struct {
-		Action, FQDN string
-		Detail       map[string]any
+		Actor, Action, FQDN string
+		Detail              map[string]any
 	}
 	_, body := apiAs(t, h, team, "GET", "/api/v1/audit?host="+fqdn, nil)
 	_ = json.Unmarshal(body, &audit)
 	actions := []string{}
 	for _, e := range audit {
 		actions = append(actions, e.Action)
-		if e.Action == "host.deleted" && (e.Detail["requested_by"] != root.Name || e.Detail["objects_deleted"] != float64(1)) {
-			t.Fatalf("host.deleted says what was deleted: %+v", e.Detail)
+		if e.Action == "host.deleted" && (e.Actor != root.Name || e.Detail["message"] != "rack 4 is gone" || e.Detail["requested_by"] != root.Name || e.Detail["objects_deleted"] != float64(1)) {
+			t.Fatalf("host.deleted says who deleted it and what was deleted: %+v", e)
 		}
 	}
 	if !slices.Contains(actions, "host.deleted") || !slices.Contains(actions, "host.decommissioned") || !slices.Contains(actions, "host.add") {

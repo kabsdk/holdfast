@@ -1005,6 +1005,10 @@ type HostView struct {
 	AheadOfServer *int64 `json:"ahead_of_server,omitempty"`
 	// PostgreSQL are the agent's PostgreSQL connections, with their last tests, never a password (decision 055).
 	PostgreSQL []ConnectionView `json:"postgresql"`
+	// Deletable says whether an admin can delete the host now; DeleteBlocked says why not, as a sentence: the steps
+	// before it, then what S3 still keeps (decision 063).
+	Deletable     bool   `json:"deletable"`
+	DeleteBlocked string `json:"delete_blocked,omitempty"`
 }
 
 // OnlineWithin is how recently an agent must have polled to count as online.
@@ -1153,6 +1157,8 @@ func (s *Server) Hosts(ctx context.Context) ([]HostView, error) {
 			v.Jobs = append(v.Jobs, jv)
 		}
 		v.Problems = problems(v, now, retentionFailed[h.FQDN], s.escrowOn())
+		v.DeleteBlocked = deleteBlocked(h, s.set.IsVault())
+		v.Deletable = v.DeleteBlocked == ""
 		out = append(out, v)
 	}
 	return out, nil

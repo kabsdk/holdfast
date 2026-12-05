@@ -1,7 +1,9 @@
 # 062: A decommissioned host is deleted once S3 keeps none of its data
 
 Status: accepted, 2026-12-04. Amends [decision 016](016-removal-never-deletes-data.md) (what a decommission leaves).
-Built in 0.1-dev.
+Built in 0.1-dev. **Amended by [decision 063](063-an-admin-deletes-a-decommissioned-host.md) (2026-12-05):** nothing
+deletes the host by itself; an admin deletes it once S3 keeps none of its data, and until then every host's view says
+why it cannot be deleted yet.
 
 ## Decision
 

@@ -180,6 +180,13 @@ func TestUIPages(t *testing.T) {
 	if len(look) != 2 || look[0] != "rgba(0, 0, 0, 0)" || look[1] != "rgb(179, 38, 30)" {
 		t.Fatalf("Remove agent… in the menu: background and colour %q, want none and red", look)
 	}
+	// Delete agent… is there too, greyed out, and its tip says what comes first (decision 063).
+	var del []string
+	run(t, ctx, "Delete agent… in the menu", chromedp.Evaluate(`(() => { const b = [...document.querySelectorAll('.menu-item')].find((x) => x.textContent.includes('Delete agent'));
+		return b ? [b.getAttribute('aria-disabled') || '', b.getAttribute('data-tip') || ''] : []; })()`, &del))
+	if len(del) != 2 || del[0] != "true" || !strings.Contains(del[1], "Remove it first, then decommission it") {
+		t.Fatalf("Delete agent… in the menu of an agent in use: %q, want greyed out with what comes first", del)
+	}
 	// Its own button closes it again, before anything under it is clicked.
 	run(t, ctx, "close the menu", chromedp.Click(`button[aria-label="More agent actions"]`, chromedp.ByQuery), chromedp.WaitNotPresent(`.menu-pop`, chromedp.ByQuery))
 	clickText(t, ctx, "button", "Back up now")

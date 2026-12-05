@@ -98,7 +98,24 @@ func hostOperatingCmds() []*cobra.Command {
 	decommission.Flags().StringVar(&confirm, "confirm", "", "the agent's name, typed to confirm")
 	decommission.Flags().StringVarP(&msg, "message", "m", "", "why, for the audit log")
 	decommission.Flags().BoolVar(&cancel, "cancel", false, "cancel a decommission that is still waiting")
-	return []*cobra.Command{rotate, decommission, rollbackCmd(), rollbacksCmd()}
+
+	var delConfirm, delMsg string
+	del := &cobra.Command{Use: "delete <agent>", Short: "Admin: delete a decommissioned agent once S3 keeps none of its data (agent show says when); its audit log stays; needs --confirm <agent>",
+		Args: cobra.ExactArgs(1), RunE: func(_ *cobra.Command, a []string) error {
+			raw, err := call("POST", "/api/v1/agents/"+url.PathEscape(a[0])+"/delete", map[string]any{"confirm": delConfirm, "message": delMsg}, nil)
+			if err != nil {
+				return err
+			}
+			if asJSON {
+				printJSON(raw)
+				return nil
+			}
+			fmt.Printf("%s is deleted; its history stays in the audit log (holdfast audit --host %s)\n", a[0], a[0])
+			return nil
+		}}
+	del.Flags().StringVar(&delConfirm, "confirm", "", "the agent's name, typed to confirm")
+	del.Flags().StringVarP(&delMsg, "message", "m", "", "why, for the audit log")
+	return []*cobra.Command{rotate, decommission, del, rollbackCmd(), rollbacksCmd()}
 }
 
 // rollbackPoints lists what was deleted or overwritten in a host's repository, newest first, each with the --to that
@@ -376,6 +393,9 @@ func sizeOf(n int64) string {
 
 // printOperating prints a host's size, escrow and decommission, for host show.
 func printOperating(h hostView) {
+	if h.RemovedAt != nil && h.Decommission == nil && h.DeleteBlocked != "" {
+		fmt.Println("to delete it:", h.DeleteBlocked)
+	}
 	if d := h.Decommission; d != nil {
 		switch {
 		case d.DoneAt != nil:
@@ -385,10 +405,11 @@ func printOperating(h hostView) {
 			}
 			fmt.Printf("decommissioned on %s (%d objects deleted, as %s asked); the data is really gone %s\n",
 				d.DoneAt.Local().Format("2006-01-02 15:04"), d.Objects, d.RequestedBy, gone)
-			if s := h.Size; s != nil {
-				fmt.Printf("S3 still keeps %s in old versions (measured %s)\n", sizeOf(s.Noncurrent), s.At.Local().Format("2006-01-02 15:04"))
+			if h.Deletable {
+				fmt.Printf("S3 keeps none of its data: an admin deletes this agent with holdfast agent delete %s --confirm %s; the audit log keeps its history\n", h.FQDN, h.FQDN)
+			} else {
+				fmt.Println("not deletable yet:", h.DeleteBlocked)
 			}
-			fmt.Println("Holdfast deletes this agent's record once S3 keeps none; the audit log keeps its history")
 			return
 		default:
 			fmt.Printf("DECOMMISSION: the repository is deleted on %s, as %s asked; holdfast agent decommission %s --cancel stops it\n",
